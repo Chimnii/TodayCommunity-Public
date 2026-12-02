@@ -335,12 +335,14 @@ test("feedback seeks requested posts and full candidate hashes while preserving 
     (1,'dislike','other','third','now',NULL)`);
 
   let plan;
+  let writeLookupPlan;
   const db = {
     prepare(sql) {
       return {
         bind(...args) {
           const steps = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args);
           plan = steps.map(row => row.detail).join("\n");
+          if (sql.includes("LIMIT 2")) writeLookupPlan = plan;
           return { all: () => ({ results: sqlite.prepare(sql).all(...args) }) };
         },
       };
@@ -356,6 +358,16 @@ test("feedback seeks requested posts and full candidate hashes while preserving 
   ]);
   assert.match(plan, /SEARCH p .*idx_game_posts_feedback_key .*external_post_id=\?/u);
   assert.match(plan, /SEARCH c .*url_sha256=\?/u);
+  const writeRating = postKey => request("feedback", {
+    method: "POST", headers: writeHeaders, db,
+    body: { post_key: postKey, rating_level: 1, idempotency_key: "write-lookup-regression" },
+  });
+  assert.equal((await writeRating(wrongPrefix)).status, 404);
+  const rated = await writeRating(legacyKey);
+  assert.equal(rated.status, 201);
+  assert.equal((await body(rated)).item.rating_level, 1);
+  assert.match(writeLookupPlan, /SEARCH p .*idx_game_posts_feedback_key .*external_post_id=\?/u);
+  assert.match(writeLookupPlan, /SEARCH c .*url_sha256=\?/u);
 });
 
 test("hidden count is private, bounded like the list, and does not load article content", async () => {

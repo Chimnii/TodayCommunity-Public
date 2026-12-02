@@ -167,9 +167,10 @@ async function findPost(db, postKey) {
       p.last_seen_at,
       c.id AS candidate_id,
       c.current_evaluation_id AS evaluation_id
-    FROM posts AS p
+    FROM posts AS p INDEXED BY idx_game_posts_feedback_key
     JOIN game_news_candidates AS c
-      ON p.canonical_post_key = 'game-news:' || c.url_sha256
+      ON c.url_sha256 = substr(p.canonical_post_key, length('game-news:') + 1)
+      AND p.canonical_post_key = 'game-news:' || c.url_sha256
     WHERE p.archive_key = 'game-news'
       AND p.external_post_id = ?
     LIMIT 2
