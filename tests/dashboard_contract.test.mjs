@@ -398,7 +398,7 @@ test("shows an archive-specific two-line collection summary", () => {
     app,
     /elements\.sourceDescription\.replaceChildren\([\s\S]*document\.createElement\("br"\)[\s\S]*collectionNotice/
   );
-  assert.match(app, /본문 내용은 수집하지 않고 제목과 원문 링크 등 목록 정보만 수집합니다/);
+  assert.match(app, /목록에서 글의 제목과 원문 링크를 확인할 수 있습니다/);
   assert.doesNotMatch(app, /수집 기준:|추천수 \+ 댓글수\/|≥/);
 });
 

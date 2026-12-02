@@ -22,11 +22,11 @@ const ARCHIVE_HEADINGS = Object.freeze({
 });
 const ARCHIVE_SELECTIONS = Object.freeze({
   "dcinside-singularity": {
-    description: "AI 소식과 개발 이야기를 찾기 쉽도록 추천·댓글 반응 또는 정보·작업잡담 말머리로 선별합니다.",
+    description: "추천·댓글 반응과 말머리로 후보를 찾고, 일반 글에서도 AI 소식과 사용 경험을 찾아 본문을 검토합니다.",
     url: "/about#singularity-selection",
   },
   "dcinside-agent-stack": {
-    description: "AI 도구 활용·바이브 코딩 경험을 찾기 쉽도록 추천·댓글 반응 또는 정보·활용·뉴스·후기 말머리로 선별합니다.",
+    description: "추천·댓글 반응과 말머리로 후보를 찾고, 일반 글에서도 AI 도구 활용과 바이브 코딩 경험을 찾아 본문을 검토합니다.",
     url: "/about#ai-selection",
   },
   "fmkorea-munich": {
@@ -247,7 +247,7 @@ export async function renderPublicPage(context, loadArchive) {
     .on("#source-description", { element(element) {
       const detail = page.selection
         ? `<span>${escapeHtml(page.selection.description)} <a class="selection-guide-link" href="${escapeHtml(page.selection.url)}">선별 기준</a></span>`
-        : "<span data-nosnippet>본문 내용은 수집하지 않고 제목과 원문 링크 등 목록 정보만 수집합니다.</span>";
+        : "<span data-nosnippet>목록에서 글의 제목과 원문 링크를 확인할 수 있습니다.</span>";
       element.setInnerContent(`${escapeHtml(page.lead)}<br>${detail}`, { html: true });
     } })
     .on("#archive-tabs a", { element(element) {

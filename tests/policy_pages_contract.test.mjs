@@ -33,9 +33,9 @@ test("links the two public policy pages from every public surface", () => {
 });
 
 test("distinguishes community metadata from AI summaries and requires the original for the full text", () => {
-  assert.match(aboutHtml, /반응이 많은 글과 지정 말머리의 글을 선별해 보여줍니다/u);
+  assert.match(aboutHtml, /일반 글에서 찾은 정보와 사용 경험을 선별해 보여줍니다/u);
   assert.match(aboutHtml, /글의 제목과 원문 링크 등 목록에 필요한 정보만 표시합니다/u);
-  assert.match(aboutHtml, /커뮤니티 글은 본문과 이미지를\s+가져오거나 저장하지 않습니다/u);
+  assert.match(aboutHtml, /AI가 작성자 본문과 첨부 이미지를 검토합니다/u);
   assert.match(aboutHtml, /AI 실전은 확인한 공개 자료를 한국어로 짧게 요약/u);
   assert.match(aboutHtml, /원문 전체와 이미지를 서비스에 옮겨 담지 않습니다/u);
   assert.match(aboutHtml, /글을 읽으려면 원문 페이지로 이동해야 합니다/u);
