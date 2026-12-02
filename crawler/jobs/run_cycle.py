@@ -17,6 +17,7 @@ from crawler.coverage import (
     merge_scanned_interval,
     normalize_effective_coverage,
 )
+from crawler.dc_curation import CURATED_SOURCES, stage_observations
 from crawler.d1 import (
     D1Client,
     d1_usage_label,
@@ -222,6 +223,7 @@ class CrawlCycle:
         cycle_started_at: Optional[datetime] = None,
         mode: str = CYCLE_MODE_FULL,
         retry_source_block: bool = False,
+        curate_new_posts: bool = False,
     ) -> None:
         if mode not in VALID_CYCLE_MODES:
             choices = ", ".join(VALID_CYCLE_MODES)
@@ -230,6 +232,7 @@ class CrawlCycle:
             raise ValueError(
                 "full and backfill crawl modes require a positive history reservation"
             )
+        self.curate_new_posts = curate_new_posts and target.key in CURATED_SOURCES
         self.target = target
         self.config = config
         self.runtime = runtime
@@ -355,7 +358,7 @@ class CrawlCycle:
 
             self._update_summary(summary, snapshot)
             for post in snapshot.posts:
-                if is_qualifying_post(
+                if self.curate_new_posts or is_qualifying_post(
                     post,
                     self.target.min_upvotes,
                     self.target.min_comments,
@@ -385,7 +388,10 @@ class CrawlCycle:
                 reverse=True,
             )
         qualifying = [asdict(post) for post in qualifying_posts]
-        summary.matched_posts = len(qualifying)
+        summary.matched_posts = sum(post["qualifies_by"] != "none" for post in qualifying)
+        if self.client and self.curate_new_posts:
+            visible = stage_observations(self.client, self.target, qualifying, self.run_started_at)
+            qualifying = [post for post in visible if post["qualifies_by"] != "none"]
         if self.client:
             # Phase deadlines stop new source requests. Once rows have already
             # been collected, always attempt their idempotent D1 writes; real
@@ -1365,13 +1371,16 @@ class CrawlCycle:
         matched = count_qualifying(eligible, self.target)
         if not self.client or not eligible:
             return matched
-        update_finalized_posts(
-            self.client,
-            self.target,
-            [asdict(post) for post in eligible],
-            self.run_started_at,
-        )
+        self._persist_finalized(eligible)
         return matched
+
+    def _persist_finalized(self, eligible):
+        rows = [asdict(post) for post in eligible]
+        if self.curate_new_posts:
+            existing = stage_observations(self.client, self.target, rows, self.run_started_at)
+            upsert_posts(self.client, self.target, existing, self.run_started_at)
+        else:
+            update_finalized_posts(self.client, self.target, rows, self.run_started_at)
 
     def _commit_finalized_page(
         self,
@@ -1398,12 +1407,7 @@ class CrawlCycle:
         if self.client:
             # Archive writes must succeed before coverage advances. Partial
             # duplicate post writes are safe because posts are idempotent.
-            update_finalized_posts(
-                self.client,
-                self.target,
-                [asdict(post) for post in eligible],
-                self.run_started_at,
-            )
+            self._persist_finalized(eligible)
         committed = interval
 
         if self.coverage_repository:
@@ -1889,6 +1893,7 @@ def main() -> None:
         runtime=runtime,
         client=client,
         mode=args.mode,
+        curate_new_posts=True,
     ).run()
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if status_requires_failure_exit(str(result["status"])):

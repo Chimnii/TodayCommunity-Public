@@ -709,3 +709,26 @@ test("loads, versions, clears, and conflict-checks one preference document", asy
   assert.equal((await body(clearResponse)).document.content, "");
   assert.equal((await body(await request("preferences", { db }))).document.version, 3);
 });
+
+test("DC exclusion and discovery documents require authentication and independent revisions", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(await readFile(new URL("../cloudflare/schema.sql", import.meta.url), "utf8"));
+  const db = { prepare(sql) { return { bind(...args) { return {
+    all: () => ({ results: sqlite.prepare(sql).all(...args) }),
+  }; } }; } };
+  try {
+    for (const key of ["dc-exclusions", "dc-preferences"]) {
+      assert.equal((await request(key, {db, authenticated: false})).status, 401);
+      const save = (content, requestKey, version = 0) => request(key, {db, method: "POST", headers: writeHeaders,
+        body: {content, base_version: version, idempotency_key: requestKey}});
+      const token = "dc-rule-test-" + key;
+      assert.equal((await save(key, token)).status, 201);
+      assert.equal((await save(key, token)).status, 201);
+      assert.equal((await save("stale", token + "-stale")).status, 409);
+      assert.equal((await body(await request(key, {db}))).document.content, key);
+    }
+    assert.equal((await body(await request("preferences", {db}))).document.content, "");
+  } finally {
+    sqlite.close();
+  }
+});

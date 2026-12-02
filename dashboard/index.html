@@ -150,6 +150,10 @@
               aria-controls="hidden-dialog"
             >숨긴 글 <span class="button-count" id="hidden-count">0</span></button>
           </div>
+          <div class="game-news-tools" id="dc-rules-tools" hidden>
+            <button class="button button-secondary" id="dc-exclusions" type="button" aria-controls="rules-dialog">배제 규칙</button>
+            <button class="button button-secondary" id="dc-preferences" type="button" aria-controls="rules-dialog">선호 규칙</button>
+          </div>
           <div class="game-news-tools" id="ai-criteria-tools" hidden>
             <button
               class="button button-secondary"
@@ -423,7 +427,7 @@
         <header class="drawer-header">
           <div>
             <h2 id="rules-title">게임 뉴스 선호 전문</h2>
-            <p>다음 수집에서 필터가 참고할 소유자 선호를 한 문서로 관리합니다.</p>
+            <p id="rules-description">다음 수집에서 필터가 참고할 소유자 선호를 한 문서로 관리합니다.</p>
           </div>
           <button class="icon-button" id="rules-close" type="button" aria-label="선호 규칙 닫기">
             <span aria-hidden="true">×</span>
@@ -450,7 +454,7 @@
             <button class="button button-primary" id="preference-save" type="submit" disabled>저장</button>
           </div>
         </form>
-        <p class="management-hint">
+        <p class="management-hint" id="rules-hint">
           저장한 전문은 다음 수집부터 적용되며 기존 기사는 다시 분류하지 않습니다. 기사 평가와 숨김은 별도의 약한 참고 신호로 사용됩니다.
         </p>
         <p class="management-status" id="rules-status" role="status" aria-live="polite"></p>

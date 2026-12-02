@@ -282,8 +282,8 @@ test("ships reversible hiding and a versioned preference document editor", () =>
   assert.match(html, /id="feedback-undo"/);
   assert.match(app, /postGameNewsJson\("\/api\/game-news\/feedback"/);
   assert.match(app, /postGameNewsJson\("\/api\/game-news\/visibility"/);
-  assert.match(app, /fetchGameNewsJson\("\/api\/game-news\/preferences"/);
-  assert.match(app, /postGameNewsJson\("\/api\/game-news\/preferences"/);
+  assert.match(app, /fetchGameNewsJson\(`\/api\/game-news\/\$\{ruleResource\(\)\}/);
+  assert.match(app, /postGameNewsJson\(`\/api\/game-news\/\$\{ruleResource\(\)\}/);
   assert.match(app, /base_version:\s*state\.preferenceDocument\.version/);
   assert.match(app, /action:\s*"restore"/);
   assert.match(app, /state\.feedbackByPost\.set/);

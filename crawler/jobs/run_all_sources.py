@@ -143,6 +143,7 @@ def run_dc_target(
         runtime=runtime,
         client=client,
         mode=mode,
+        curate_new_posts=True,
         retry_source_block=(
             mode == CYCLE_MODE_HOT
             and is_truthy(get_env("TC_RETRY_SOURCE_BLOCK", "0"))

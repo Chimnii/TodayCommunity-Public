@@ -6,6 +6,11 @@ import {
 const POST_KEY_PATTERN = /^[a-f0-9]{32}$/;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{16,100}$/;
 const PREFERENCE_DOCUMENT_RULE_KEY = "owner-preferences-document-v1";
+const ruleDocuments = new Map([
+  ["preferences", { key: PREFERENCE_DOCUMENT_RULE_KEY, table: "game_news_manual_rule_events" }],
+  ["dc-exclusions", { key: "dc-exclusions", table: "dc_manual_rule_events" }],
+  ["dc-preferences", { key: "dc-preferences", table: "dc_manual_rule_events" }],
+]);
 const RATING_LEVELS = new Set([-2, -1, 1, 2]);
 const FEEDBACK_REASON_CODES = new Set([
   "topic",
@@ -592,7 +597,7 @@ function preferenceDocumentFromRows(rows) {
   };
 }
 
-async function loadPreferenceDocument(db) {
+async function loadPreferenceDocument(db, rule) {
   const rows = await queryAll(
     db,
     `
@@ -601,21 +606,21 @@ async function loadPreferenceDocument(db) {
       r.action,
       r.rule_text,
       r.created_at
-    FROM game_news_manual_rule_events AS r
+    FROM ${rule.table} AS r
     WHERE r.rule_key = ?
     ORDER BY r.id DESC
     LIMIT 1
     `,
-    [PREFERENCE_DOCUMENT_RULE_KEY]
+    [rule.key]
   );
   return preferenceDocumentFromRows(rows);
 }
 
-async function getPreferenceDocument(db) {
-  return jsonResponse({ document: await loadPreferenceDocument(db) });
+async function getPreferenceDocument(db, rule) {
+  return jsonResponse({ document: await loadPreferenceDocument(db, rule) });
 }
 
-async function postPreferenceDocument(request, db, actor) {
+async function postPreferenceDocument(request, db, actor, rule) {
   const body = await readJsonBody(request);
   const idempotencyKey = normalizeIdempotencyKey(body.idempotency_key);
   const content = normalizePreferenceDocument(body.content);
@@ -630,7 +635,7 @@ async function postPreferenceDocument(request, db, actor) {
   }
   const action = content ? "set" : "retract";
   const values = [
-    PREFERENCE_DOCUMENT_RULE_KEY,
+    rule.key,
     action,
     content || null,
     content ? "strong" : null,
@@ -640,7 +645,7 @@ async function postPreferenceDocument(request, db, actor) {
   ];
   const existing = await queryAll(
     db,
-    "SELECT * FROM game_news_manual_rule_events WHERE idempotency_key = ?",
+    `SELECT * FROM ${rule.table} WHERE idempotency_key = ?`,
     [idempotencyKey]
   );
   if (existing.length) {
@@ -655,25 +660,25 @@ async function postPreferenceDocument(request, db, actor) {
     const inserted = await queryAll(
       db,
       `
-      INSERT INTO game_news_manual_rule_events (
+      INSERT INTO ${rule.table} (
         rule_key, action, rule_text, strength, actor, idempotency_key,
         created_at
       )
       SELECT ?, ?, ?, ?, ?, ?, ?
       WHERE COALESCE((
         SELECT MAX(id)
-        FROM game_news_manual_rule_events
+        FROM ${rule.table}
         WHERE rule_key = ?
       ), 0) = ?
       ON CONFLICT(idempotency_key) DO NOTHING
       RETURNING id
       `,
-      [...values, PREFERENCE_DOCUMENT_RULE_KEY, baseVersion]
+      [...values, rule.key, baseVersion]
     );
     if (!inserted.length) {
       const raced = await queryAll(
         db,
-        "SELECT * FROM game_news_manual_rule_events WHERE idempotency_key = ?",
+        `SELECT * FROM ${rule.table} WHERE idempotency_key = ?`,
         [idempotencyKey]
       );
       if (!raced.length) {
@@ -694,7 +699,7 @@ async function postPreferenceDocument(request, db, actor) {
       ], values.slice(0, 5));
     }
   }
-  return jsonResponse({ document: await loadPreferenceDocument(db) }, 201);
+  return jsonResponse({ document: await loadPreferenceDocument(db, rule) }, 201);
 }
 
 export async function onRequestGet(context) {
@@ -722,12 +727,12 @@ export async function onRequestGet(context) {
         throw new Error("D1 binding is unavailable");
       }
       response = await getHidden(db, new URL(context.request.url).searchParams.get("count_only") === "1");
-    } else if (resource === "preferences") {
+    } else if (ruleDocuments.has(resource)) {
       requireCapability(identity, "manage_rules");
       if (!db) {
         throw new Error("D1 binding is unavailable");
       }
-      response = await getPreferenceDocument(db);
+      response = await getPreferenceDocument(db, ruleDocuments.get(resource));
     } else {
       return jsonResponse({ error: "지원하지 않는 경로입니다." }, 404);
     }
@@ -766,12 +771,12 @@ export async function onRequestPost(context) {
         throw new Error("D1 binding is unavailable");
       }
       response = await postVisibility(context.request, db, identity.actor);
-    } else if (resource === "preferences") {
+    } else if (ruleDocuments.has(resource)) {
       requireCapability(identity, "manage_rules");
       if (!db) {
         throw new Error("D1 binding is unavailable");
       }
-      response = await postPreferenceDocument(context.request, db, identity.actor);
+      response = await postPreferenceDocument(context.request, db, identity.actor, ruleDocuments.get(resource));
     } else {
       return jsonResponse({ error: "지원하지 않는 경로입니다." }, 404);
     }

@@ -261,6 +261,7 @@ const elements = {
   topicPanelMeta: document.querySelector("#topic-panel-meta"),
   topicPanelScope: document.querySelector("#topic-panel-scope"),
   gameNewsTools: document.querySelector("#game-news-tools"),
+  dcRulesTools: document.querySelector("#dc-rules-tools"),
   aiCriteriaTools: document.querySelector("#ai-criteria-tools"),
   aiCriteriaOpen: document.querySelector("#ai-criteria-open"),
   aiCriteriaDialog: document.querySelector("#ai-criteria-dialog"),
@@ -744,6 +745,8 @@ function applyContentKindMode() {
           : "저장된 커뮤니티 글"
   );
   elements.gameNewsTools.hidden = state.target !== "game-news" || !canUseFeedback;
+  elements.dcRulesTools.hidden = !["dcinside-singularity", "dcinside-agent-stack"].includes(state.target)
+    || !state.feedbackSession?.capabilities?.manage_rules;
   elements.aiCriteriaTools.hidden = !canReadAiCriteria();
   if (!canReadAiCriteria()
       || (state.aiCriteriaSession && state.aiCriteriaSession !== state.feedbackSession)) {
@@ -3014,7 +3017,9 @@ function bindEvents() {
     const topicPanelMedia = window.matchMedia(COMPACT_TOPIC_PANEL_QUERY);
     topicPanelMedia.addEventListener?.("change", syncTopicPanelForViewport);
   }
-  elements.rulesOpen.addEventListener("click", openRulesDialog);
+  for (const button of [elements.rulesOpen, ...elements.dcRulesTools.querySelectorAll("button")]) {
+    button.addEventListener("click", () => openRulesDialog(button));
+  }
   bindAiCriteriaEvents();
   elements.rulesClose.addEventListener("click", requestCloseRulesDialog);
   elements.rulesDialog.addEventListener("click", (event) => {
@@ -3027,7 +3032,8 @@ function bindEvents() {
     requestCloseRulesDialog();
   });
   elements.rulesDialog.addEventListener("close", () => {
-    elements.rulesOpen.focus({ preventScroll: true });
+    ruleLoadSequence++;
+    ruleOpener?.focus({ preventScroll: true });
   });
   elements.preferenceForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -3269,10 +3275,23 @@ async function openAiCriteriaDialog() {
   }
 }
 
-function openRulesDialog() {
+let ruleOpener;
+let ruleLoadSequence = 0;
+function ruleResource() {
+  return ruleOpener?.id?.startsWith("dc-") ? ruleOpener.id : "preferences";
+}
+function openRulesDialog(button) {
   if (typeof elements.rulesDialog.showModal !== "function") {
     return;
   }
+  ruleOpener = button;
+  const game = ruleResource() === "preferences";
+  const exclusions = ruleResource() === "dc-exclusions";
+  document.querySelector("#rules-title").textContent = game ? "게임 뉴스 선호 전문" : exclusions ? "DC갤 배제 규칙" : "DC갤 선호 규칙";
+  document.querySelector("#rules-description").textContent = game ? "다음 수집에서 필터가 참고할 소유자 선호를 한 문서로 관리합니다." : exclusions ? "두 갤러리에서 본문의 주된 내용으로 제외할 기준을 정합니다." : "두 갤러리에서 추가로 발굴할 글의 기준을 정합니다.";
+  document.querySelector("#rules-hint").textContent = game ? "저장한 전문은 다음 수집부터 적용되며 기존 기사는 다시 분류하지 않습니다. 기사 평가와 숨김은 별도의 약한 참고 신호로 사용됩니다." : "저장하면 다음 판정부터 두 갤러리에 함께 적용됩니다.";
+  elements.preferenceDocument.placeholder = game ? "예: LCK 관련 기사는 역대급 이벤트가 아니라면 수집하지 않는다." : "";
+  elements.preferenceDocument.value = "";
   elements.rulesDialog.showModal();
   elements.rulesStatus.textContent = "선호 전문을 불러오는 중입니다.";
   state.preferenceDocument.loaded = false;
@@ -3281,6 +3300,7 @@ function openRulesDialog() {
 }
 
 function requestCloseRulesDialog() {
+  if (state.preferenceSaving) return;
   if (
     isPreferenceDocumentDirty()
     && !window.confirm("저장하지 않은 선호 전문 변경을 버리고 닫을까요?")
@@ -3328,14 +3348,17 @@ function renderPreferenceDocument(document) {
 }
 
 async function refreshPreferenceDocument() {
+  const sequence = ++ruleLoadSequence;
   try {
-    const payload = await fetchGameNewsJson("/api/game-news/preferences");
+    const payload = await fetchGameNewsJson(`/api/game-news/${ruleResource()}`);
+    if (sequence !== ruleLoadSequence) return;
     renderPreferenceDocument(payload?.document);
     elements.rulesStatus.textContent = state.preferenceDocument.content
       ? "표시된 전문 전체가 현재 적용 중입니다."
       : "현재 선호 전문이 비어 있습니다.";
     elements.preferenceDocument.focus();
   } catch (error) {
+    if (sequence !== ruleLoadSequence) return;
     elements.rulesStatus.textContent = `선호 전문을 불러오지 못했습니다: ${error.message}`;
     state.preferenceDocument.loaded = false;
     syncPreferenceEditor();
@@ -3365,7 +3388,7 @@ async function savePreferenceDocument() {
   syncPreferenceEditor();
   elements.rulesStatus.textContent = "선호 전문을 저장하는 중입니다.";
   try {
-    const payload = await postGameNewsJson("/api/game-news/preferences", {
+    const payload = await postGameNewsJson(`/api/game-news/${ruleResource()}`, {
       content: elements.preferenceDocument.value,
       base_version: state.preferenceDocument.version,
       idempotency_key: createRequestKey("preference-document"),

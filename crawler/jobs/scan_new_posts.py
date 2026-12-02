@@ -18,6 +18,7 @@ from crawler.archive_stats import (
     stats_mutation_statements,
 )
 from crawler.config import get_env, get_required_env, is_truthy
+from crawler.dc_curation import CURATED_SOURCES, stage_observations
 from crawler.d1 import (
     D1Client,
     D1Statement,
@@ -137,7 +138,7 @@ def fetch_html(
     return html
 
 
-def scan_target(target: TargetBoard, pages: int, page_delay_seconds: float) -> Dict[str, object]:
+def scan_target(target: TargetBoard, pages: int, page_delay_seconds: float, *, include_all=False) -> Dict[str, object]:
     deduped: Dict[str, dict] = {}
     scanned_posts = 0
     scanned_pages = 0
@@ -165,7 +166,7 @@ def scan_target(target: TargetBoard, pages: int, page_delay_seconds: float) -> D
         scanned_pages = page
 
         for post in parser.posts:
-            if not is_qualifying_post(
+            if not include_all and not is_qualifying_post(
                 post,
                 target.min_upvotes,
                 target.min_comments,
@@ -843,7 +844,8 @@ def main() -> None:
         )
 
     try:
-        scan_result = scan_target(target=target, pages=args.pages, page_delay_seconds=page_delay_seconds)
+        scan_result = scan_target(target=target, pages=args.pages, page_delay_seconds=page_delay_seconds,
+                                  include_all=bool(client and target.key in CURATED_SOURCES))
         posts = scan_result["posts"]
         scanned_pages = int(scan_result["scanned_pages"])
         scanned_posts = int(scan_result["scanned_posts"])
@@ -857,6 +859,9 @@ def main() -> None:
             "posts": posts,
         }
         if client:
+            if target.key in CURATED_SOURCES:
+                existing = stage_observations(client, target, posts, run_started_at)
+                posts = [post for post in existing if post["qualifies_by"] != "none"]
             persist_posts(
                 client,
                 target=target,
