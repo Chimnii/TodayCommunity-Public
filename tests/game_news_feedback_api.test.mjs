@@ -732,3 +732,74 @@ test("DC exclusion and discovery documents require authentication and independen
     sqlite.close();
   }
 });
+
+
+test("private DC exclusions page seeks by gallery and returns only confirmed unpublished mandatory decisions", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const plans = [];
+  const db = { prepare(sql) { return { bind(...args) { return {
+    all() {
+      plans.push(sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...args).map(row => row.detail).join("\n"));
+      return { results: sqlite.prepare(sql).all(...args) };
+    },
+  }; } }; } };
+  try {
+    sqlite.exec(await readFile(new URL("../cloudflare/schema.sql", import.meta.url), "utf8"));
+    const target = "dcinside-singularity";
+    const stamp = "2026-12-03T00:00:00Z";
+    const resource = "dc-excluded-posts?target=" + target;
+    const guest = await request(resource, { db, authenticated: false });
+    assert.equal(guest.status, 401);
+    assert.match(guest.headers.get("Cache-Control"), /private, no-store/u);
+    assert.equal(plans.length, 0);
+    for (const key of ["dc-excluded-posts", "dc-excluded-posts?target=all", resource + "&cursor=123"]) {
+      assert.equal((await request(key, { db })).status, 400);
+    }
+    assert.deepEqual(await body(await request(resource, { db })), { items: [], next_cursor: null });
+    const record = sqlite.prepare("INSERT INTO dc_curation_queue(source_key,external_post_id,stage,payload,available_at) VALUES(?,?,?,?,?)");
+    for (let i = 100; i < 133; i++) {
+      record.run(target, String(i), "excluded", JSON.stringify({ title: "글 " + i, qualifies_by: "subject" }), stamp);
+    }
+    record.run("dcinside-ai-utilize", "131", "excluded", '{"title":"다른 갤","qualifies_by":"comments"}', stamp);
+    record.run(target, "32", "review", '{"title":"보류","qualifies_by":"subject"}', stamp);
+    record.run(target, "33", "excluded", '{"title":"일반","qualifies_by":"none"}', stamp);
+    record.run(target, "34", "excluded", null, stamp);
+    sqlite.exec(`INSERT OR IGNORE INTO sources(source_key,site_name,board_name,board_url)
+      VALUES('dcinside-singularity','test','test','https://example.org');
+      INSERT INTO posts(source_key,external_post_id,post_url,title,created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
+      VALUES('dcinside-singularity','130','https://example.org','게시됨','today','today','today','today','today','subject');
+      INSERT INTO posts(source_key,external_post_id,canonical_post_key,post_url,title,created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
+      VALUES('dcinside-singularity','another-id','dcinside:thesingularity:129','https://example.org','게시됨','today','today','today','today','today','subject');
+      WITH RECURSIVE seq(i) AS (VALUES(1000) UNION ALL SELECT i+1 FROM seq WHERE i<10999)
+        INSERT INTO dc_curation_queue(source_key,external_post_id,stage,available_at)
+        SELECT 'dcinside-singularity',cast(i as text),'skipped','2026-12-03T00:00:00Z' FROM seq`);
+    // A real non-admin secret-link identity passes the same capability check as the rules dialog.
+    sqlite.prepare("INSERT INTO auth_secret_links(id,token_hash,label,created_at) VALUES(1,?,?,?)")
+      .run("a".repeat(64), "test", stamp);
+    const token = await auth.createSessionToken({ TC_AUTH_SESSION_SECRET: sessionSecret }, auth.AUTH_STATE_AUTHENTICATED, 1);
+    const owner = { db, authenticated: false, headers: { Cookie: `${auth.AUTHENTICATED_COOKIE}=${token}` } };
+    const first = await body(await request(resource, owner));
+    const second = await body(await request(resource + "&cursor=" + encodeURIComponent(first.next_cursor), owner));
+    // This page contains two later publications and a legacy non-mandatory row.
+    assert.equal(first.items.length, 27);
+    assert.equal(second.items.length, 4);
+    assert.equal(second.next_cursor, null);
+    const all = [...first.items, ...second.items];
+    assert.equal(new Set(all.map(post => post.post_url)).size, 31);
+    assert.deepEqual(all[0], { title: "글 132", post_url: "https://gall.dcinside.com/mgallery/board/view/?id=thesingularity&no=132" });
+    assert.deepEqual(all.map(post => post.title), Array.from({length: 33}, (_, i) => 132 - i)
+      .filter(i => i !== 130 && i !== 129).map(i => "글 " + i));
+    const other = await body(await request("dc-excluded-posts?target=dcinside-agent-stack", owner));
+    assert.deepEqual(other.items, [{title: "다른 갤", post_url: "https://gall.dcinside.com/mgallery/board/view/?id=ai_utilize&no=131"}]);
+    for (const plan of plans.filter(text => text.includes("SEARCH q") || text.includes("SCAN q"))) {
+      assert.match(plan, /SEARCH q USING INDEX idx_dc_curation_pending/u);
+      assert.match(plan, /SEARCH p USING COVERING INDEX/u);
+      assert.doesNotMatch(plan, /USE TEMP B-TREE/u);
+    }
+    sqlite.prepare("UPDATE auth_secret_links SET revoked_at=? WHERE id=1").run(stamp);
+    assert.equal((await request(resource, owner)).status, 401);
+    assert.equal((await request(resource, { db, method: "POST", headers: writeHeaders })).status, 404);
+  } finally {
+    sqlite.close();
+  }
+});

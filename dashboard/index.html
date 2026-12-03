@@ -153,6 +153,7 @@
           <div class="game-news-tools" id="dc-rules-tools" hidden>
             <button class="button button-secondary" id="dc-exclusions" type="button" aria-controls="rules-dialog">배제 규칙</button>
             <button class="button button-secondary" id="dc-preferences" type="button" aria-controls="rules-dialog">선호 규칙</button>
+            <button class="button button-secondary" id="dc-excluded-open" type="button" aria-controls="dc-excluded-dialog" aria-haspopup="dialog">배제한 글</button>
           </div>
           <div class="game-news-tools" id="ai-criteria-tools" hidden>
             <button
@@ -475,6 +476,23 @@
         <p class="management-status" id="ai-criteria-status" role="status" aria-live="polite"></p>
         <p class="management-hint" id="ai-criteria-meta"></p>
         <div class="ai-criteria-document" id="ai-criteria-document" role="region" aria-label="현재 선정 기준 전문" tabindex="0"></div>
+      </div>
+    </dialog>
+
+    <dialog class="management-dialog" id="dc-excluded-dialog" aria-labelledby="dc-excluded-title">
+      <div class="management-dialog-content">
+        <header class="drawer-header">
+          <div>
+            <h2 id="dc-excluded-title">배제한 글</h2>
+            <p>이 갤러리에서 추천·댓글 또는 지정 말머리 기준을 충족했지만 본문 검토에서 배제된 글입니다.</p>
+          </div>
+          <button class="icon-button" id="dc-excluded-close" type="button" aria-label="배제한 글 닫기" autofocus>
+            <span aria-hidden="true">×</span>
+          </button>
+        </header>
+        <p class="management-status" id="dc-excluded-status" role="status" aria-live="polite"></p>
+        <ul class="management-list" id="dc-excluded-list"></ul>
+        <button class="button button-secondary" id="dc-excluded-more" type="button" hidden>더 보기</button>
       </div>
     </dialog>
 

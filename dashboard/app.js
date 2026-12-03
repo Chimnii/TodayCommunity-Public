@@ -183,6 +183,7 @@ const state = {
   favoritesRevision: 0,
   feedbackDialogPost: null,
   feedbackDialogTrigger: null,
+  dcExcludedView: null,
   aiCriteriaRequestId: 0,
   aiCriteriaController: null,
   aiCriteriaSession: null,
@@ -262,6 +263,12 @@ const elements = {
   topicPanelScope: document.querySelector("#topic-panel-scope"),
   gameNewsTools: document.querySelector("#game-news-tools"),
   dcRulesTools: document.querySelector("#dc-rules-tools"),
+  dcExcludedOpen: document.querySelector("#dc-excluded-open"),
+  dcExcludedDialog: document.querySelector("#dc-excluded-dialog"),
+  dcExcludedClose: document.querySelector("#dc-excluded-close"),
+  dcExcludedList: document.querySelector("#dc-excluded-list"),
+  dcExcludedStatus: document.querySelector("#dc-excluded-status"),
+  dcExcludedMore: document.querySelector("#dc-excluded-more"),
   aiCriteriaTools: document.querySelector("#ai-criteria-tools"),
   aiCriteriaOpen: document.querySelector("#ai-criteria-open"),
   aiCriteriaDialog: document.querySelector("#ai-criteria-dialog"),
@@ -747,6 +754,10 @@ function applyContentKindMode() {
   elements.gameNewsTools.hidden = state.target !== "game-news" || !canUseFeedback;
   elements.dcRulesTools.hidden = !["dcinside-singularity", "dcinside-agent-stack"].includes(state.target)
     || !state.feedbackSession?.capabilities?.manage_rules;
+  if (state.dcExcludedView && (elements.dcRulesTools.hidden
+      || state.dcExcludedView.target !== state.target || state.dcExcludedView.session !== state.feedbackSession)) {
+    closeDcExcludedDialog();
+  }
   elements.aiCriteriaTools.hidden = !canReadAiCriteria();
   if (!canReadAiCriteria()
       || (state.aiCriteriaSession && state.aiCriteriaSession !== state.feedbackSession)) {
@@ -3017,9 +3028,19 @@ function bindEvents() {
     const topicPanelMedia = window.matchMedia(COMPACT_TOPIC_PANEL_QUERY);
     topicPanelMedia.addEventListener?.("change", syncTopicPanelForViewport);
   }
-  for (const button of [elements.rulesOpen, ...elements.dcRulesTools.querySelectorAll("button")]) {
+  for (const button of [elements.rulesOpen, ...elements.dcRulesTools.querySelectorAll('[aria-controls="rules-dialog"]')]) {
     button.addEventListener("click", () => openRulesDialog(button));
   }
+  elements.dcExcludedOpen.addEventListener("click", openDcExcludedDialog);
+  elements.dcExcludedClose.addEventListener("click", closeDcExcludedDialog);
+  elements.dcExcludedDialog.addEventListener("click", event => {
+    if (event.target === elements.dcExcludedDialog) closeDcExcludedDialog();
+  });
+  elements.dcExcludedDialog.addEventListener("close", () => {
+    if (!elements.dcExcludedDialog.open) clearDcExcludedView();
+  });
+  elements.dcExcludedMore.addEventListener("click", loadDcExcludedPage);
+  window.addEventListener("pagehide", closeDcExcludedDialog);
   bindAiCriteriaEvents();
   elements.rulesClose.addEventListener("click", requestCloseRulesDialog);
   elements.rulesDialog.addEventListener("click", (event) => {
@@ -3403,6 +3424,72 @@ async function savePreferenceDocument() {
   } finally {
     state.preferenceSaving = false;
     syncPreferenceEditor();
+  }
+}
+
+function clearDcExcludedView() {
+  state.dcExcludedView?.controller.abort();
+  state.dcExcludedView = null;
+  elements.dcExcludedList.replaceChildren();
+  elements.dcExcludedStatus.textContent = "";
+  elements.dcExcludedMore.hidden = true;
+}
+
+function closeDcExcludedDialog() {
+  clearDcExcludedView();
+  if (elements.dcExcludedDialog.open) elements.dcExcludedDialog.close();
+}
+
+function openDcExcludedDialog() {
+  if (elements.dcRulesTools.hidden || !state.feedbackSession?.capabilities?.manage_rules) return;
+  clearDcExcludedView();
+  state.dcExcludedView = {
+    target: state.target, session: state.feedbackSession, controller: new AbortController(), cursor: null,
+  };
+  elements.dcExcludedDialog.showModal();
+  void loadDcExcludedPage();
+}
+
+async function loadDcExcludedPage() {
+  const view = state.dcExcludedView;
+  if (!view || !elements.dcExcludedDialog.open) return;
+  elements.dcExcludedMore.hidden = true;
+  elements.dcExcludedStatus.textContent = "불러오는 중입니다.";
+  const params = new URLSearchParams({ target: view.target });
+  if (view.cursor) params.set("cursor", view.cursor);
+  try {
+    const payload = await fetchGameNewsJson(`/api/game-news/dc-excluded-posts?${params}`, {
+      signal: view.controller.signal,
+    });
+    if (state.dcExcludedView !== view || !elements.dcExcludedDialog.open) return;
+    for (const post of payload.items) {
+      const url = getSafeHttpUrl(post.post_url);
+      if (!url) continue;
+      const link = document.createElement("a");
+      link.href = url;
+      link.textContent = post.title;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const item = document.createElement("li");
+      item.append(link);
+      elements.dcExcludedList.append(item);
+    }
+    view.cursor = payload.next_cursor;
+    elements.dcExcludedStatus.textContent = elements.dcExcludedList.childElementCount ? ""
+      : view.cursor ? "이 구간에 표시할 글이 없습니다." : "기록된 배제 글이 없습니다.";
+    elements.dcExcludedMore.textContent = "더 보기";
+    elements.dcExcludedMore.hidden = !view.cursor;
+  } catch (error) {
+    if (state.dcExcludedView !== view || !elements.dcExcludedDialog.open) return;
+    if (error.status === 401 || error.status === 403) {
+      state.feedbackSession = { authentication: "guest", capabilities: {} };
+      applyContentKindMode();
+      showFeedbackToast("인증이 만료됐습니다. 시크릿 링크로 다시 접속해 주세요.");
+      return;
+    }
+    elements.dcExcludedStatus.textContent = "배제한 글을 불러오지 못했습니다.";
+    elements.dcExcludedMore.textContent = "다시 시도";
+    elements.dcExcludedMore.hidden = false;
   }
 }
 

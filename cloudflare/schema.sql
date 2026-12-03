@@ -1021,7 +1021,7 @@ END;
 CREATE INDEX IF NOT EXISTS idx_posts_ai_first_published ON posts(archive_key,first_published_at DESC,id DESC)
  WHERE archive_key='ai-practice' AND status='active';
 
--- Only metadata for pending decisions is retained. Terminal keys prevent re-evaluation.
+-- Pending records keep list metadata. Mandatory exclusions keep the title and qualifying route.
 CREATE TABLE IF NOT EXISTS dc_curation_queue (
   source_key TEXT NOT NULL,
   external_post_id TEXT NOT NULL,

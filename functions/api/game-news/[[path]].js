@@ -22,6 +22,11 @@ const FEEDBACK_REASON_CODES = new Set([
 ]);
 const MAX_FEEDBACK_KEYS = 100;
 const MAX_HIDDEN_ITEMS = 200;
+const DC_EXCLUDED_PAGE_SIZE = 30;
+const dcGalleries = new Map([
+  ["dcinside-singularity", { source: "dcinside-singularity", board: "thesingularity" }],
+  ["dcinside-agent-stack", { source: "dcinside-ai-utilize", board: "ai_utilize" }],
+]);
 const MAX_PREFERENCE_DOCUMENT_CHARS = 1000;
 const MAX_BODY_BYTES = 4096;
 
@@ -616,6 +621,42 @@ async function loadPreferenceDocument(db, rule) {
   return preferenceDocumentFromRows(rows);
 }
 
+async function getDcExcluded(request, db) {
+  const params = new URL(request.url).searchParams;
+  const target = params.get("target");
+  const gallery = dcGalleries.get(target);
+  const cursor = params.get("cursor");
+  const position = cursor?.match(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\|(\d{1,18})$/u);
+  if (!gallery || (cursor !== null && !position)) {
+    throw new RequestError(400, "갤러리 또는 목록 위치가 올바르지 않습니다.");
+  }
+  // Page through decision records before hiding later publications. Even a
+  // page of entirely republished posts performs at most 31 pairs of index lookups.
+  const rows = await queryAll(db, `
+    SELECT q.external_post_id, q.available_at, q.payload->>'title' AS title,
+      q.payload->>'qualifies_by' IN ('subject','upvotes','comments','upvotes+comments')
+      AND NOT EXISTS (
+        SELECT 1 FROM posts p WHERE p.source_key=q.source_key AND p.external_post_id=q.external_post_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM posts p WHERE p.archive_key=? AND p.canonical_post_key=? || q.external_post_id
+      ) AS visible
+    FROM dc_curation_queue AS q
+    WHERE q.source_key=? AND q.stage='excluded' AND q.payload IS NOT NULL
+      ${position ? "AND (q.available_at,q.external_post_id)<(?,?)" : ""}
+    ORDER BY q.available_at DESC, q.external_post_id DESC LIMIT ?
+  `, [target, "dcinside:" + gallery.board + ":", gallery.source, ...(position ? position.slice(1) : []), DC_EXCLUDED_PAGE_SIZE + 1]);
+  const page = rows.slice(0, DC_EXCLUDED_PAGE_SIZE);
+  const last = page.at(-1);
+  return jsonResponse({
+    items: page.filter(row => row.visible).map(row => ({
+      title: row.title,
+      post_url: `https://gall.dcinside.com/mgallery/board/view/?id=${gallery.board}&no=${encodeURIComponent(row.external_post_id)}`,
+    })),
+    next_cursor: rows.length > page.length ? `${last.available_at}|${last.external_post_id}` : null,
+  });
+}
+
 async function getPreferenceDocument(db, rule) {
   return jsonResponse({ document: await loadPreferenceDocument(db, rule) });
 }
@@ -733,6 +774,12 @@ export async function onRequestGet(context) {
         throw new Error("D1 binding is unavailable");
       }
       response = await getPreferenceDocument(db, ruleDocuments.get(resource));
+    } else if (resource === "dc-excluded-posts") {
+      requireCapability(identity, "manage_rules");
+      if (!db) {
+        throw new Error("D1 binding is unavailable");
+      }
+      response = await getDcExcluded(context.request, db);
     } else {
       return jsonResponse({ error: "지원하지 않는 경로입니다." }, 404);
     }
