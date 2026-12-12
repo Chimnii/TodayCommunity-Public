@@ -314,12 +314,19 @@ function renderOperations(report) {
   const rows = report.account.map(row => [row.utc_day, percent(row.rows_read, limits.rows_read),
     percent(row.rows_written, limits.rows_written), formatDate(row.sampled_at)]);
   const detail = opsElement("details");
-  detail.append(opsElement("summary", "계정 전체 사용량 · Cloudflare 조회 기록"));
+  const account = report.account.find(row => row.utc_day === report.utc_day);
+  const caption = account
+    ? `계정 전체 · 읽기 ${(100 * account.rows_read / limits.rows_read).toFixed(1)}% · 쓰기 ${(100 * account.rows_written / limits.rows_written).toFixed(1)}%`
+    : "계정 전체 사용량 · 오늘 확인 기록 없음";
+  const accountWarning = account && (account.rows_written >= limits.rows_written * 0.8 || account.rows_read >= limits.rows_read * 0.8);
+  const accountTitle = opsElement("summary", caption, accountWarning ? "ops-warning" : "");
+  if (account) accountTitle.append(opsElement("span", `${formatDate(account.sampled_at)} 확인`, "ops-sample"));
+  detail.append(accountTitle);
   if (rows.length) detail.append(opsTable(["기준일(UTC)", "읽기", "쓰기", "확인 시각"], rows));
   else detail.append(opsElement("p", "최근 8일간 확인한 계정 기록이 없습니다."));
   detail.append(opsElement("p", "계정 사용량은 운영자가 확인한 시점의 값이며 집계 지연이 있습니다. 위 수집 사용량을 더하지 마세요."));
   root.replaceChildren(overview, opsElement("p", storage + period + estimate),
-    opsElement("p", `${report.utc_day} UTC · 수집 ${usage.runs}회 종료 기준 · 한국 오전 9시 초기화. 화면 조회와 관리 작업, 기록이 누락된 실행은 제외됩니다.`), detail);
+    opsElement("p", `${report.utc_day} UTC · 수집 ${usage.runs}회 종료 기준 · 한국 오전 9시 초기화. 화면 조회, 통계 저장, 수동 작업, 기록이 누락된 실행은 제외됩니다.`), detail);
   const info = rank ? `목차 ${rank.mode === "public" ? "사용 중" : "점검 중"} · ${rank.groups_count}묶음 · 정비 대기 ${rank.waiting}` : "목차 기록 없음";
   root.append(opsElement("h3", "최종 검사와 선별 대기"), opsElement("p", info));
   const jobs = new Map(report.lanes.map(item => [item.lane, item]));
@@ -359,7 +366,7 @@ function renderOperations(report) {
     const events = new Map((job?.events || []).map(event => [event.source, event]));
     const pipeline = events.get("pipeline");
     const threshold = lane === "finalize" ? 8 : ["dc", "fm"].includes(lane) ? 0.75 : 2;
-    if (job && Date.parse(report.as_of) - Date.parse(job.at) > threshold * 3600000) problems.push(`${name} 기록 지연`);
+    if (job && Date.parse(report.as_of) - Date.parse(pipeline?.at || job.at) > threshold * 3600000) problems.push(`${name} 기록 지연`);
     if (lane === "ai") for (const [key, row] of ai) {
       if (!events.has(key)) events.set(key, { source: key, status: row.last_status,
         at: row.last_attempt_at, success_at: row.last_success_at });
@@ -367,13 +374,18 @@ function renderOperations(report) {
     if (!pipeline) data.push([name, "기록 대기", "—", "—", "—"]);
     for (const [key, event] of events) {
       const source = lane === "ai" ? ai.get(key) : null;
-      const title = key === "pipeline" ? name : `${name} · ${source?.name || sourceNames[key] || key}`;
+      const archive = lane === "ai" && key === "history";
+      const topics = lane === "game" && key === "topics";
+      const title = archive ? "비공개 기록 보관" : topics ? "커뮤니티 토픽" :
+        key === "pipeline" ? name : `${name} · ${source?.name || sourceNames[key] || key}`;
+      if (topics && Date.parse(report.as_of) - Date.parse(event.at) > threshold * 3600000) problems.push("토픽 기록 지연");
       const blocked = source?.retry_at && Date.parse(source.retry_at) > Date.parse(report.as_of);
       const label = blocked ? `429 대기 · ${formatDate(source.retry_at)}까지` : healthNames[event.status] || "미확인";
       if (blocked || ["failed", "failure", "partial", "critical", "blocked"].includes(event.status)) {
         problems.push(`${title} ${label}`);
       }
-      data.push([title, label, formatDate(event.at), formatDate(event.success_at || source?.last_success_at),
+      const outcome = archive && event.reports != null ? `${label} · 진단 ${number(event.reports)}건` : label;
+      data.push([title, outcome, formatDate(event.at), formatDate(event.success_at || source?.last_success_at),
         formatDate(event.problem_at)]);
     }
   }
@@ -386,9 +398,13 @@ function renderOperations(report) {
       ? "아직 실행 기록이 없는 경로가 있습니다." : "최근 기록에서 실패가 발견되지 않았습니다.", problems.length ? "ops-warning" : ""), status);
   const pending = opsElement("details");
   pending.append(opsElement("summary", `AI 실전 최근 후보 · 등록 전 ${number(registration.entries)}${registration.manifests > 100 ? "+" : ""}건`),
-    opsTable(["출처", "최근 미시도", "재시도·진행 중", "과거 진행 중"], report.ai.map(row =>
-      [row.name, bounded(row.recent, 50), bounded(row.recent_retries, 50), bounded(row.backfill_retries, 50)])),
-    opsElement("p", "최근 미시도는 지난 14일간 등록한 최신 경로의 후보입니다. 실행 시 현재 목록과 처리 가능 여부를 다시 확인합니다."));
+    opsTable(["출처", "최근 미시도", "다시 확인", "시각 대기", "재등장 대기"], report.ai.map(row =>
+      [row.name + (row.retry_truncated ? " (표본)" : ""), bounded(row.recent, 50),
+        ...[row.retry_ready, row.retry_waiting, row.retry_held].map(value => value == null ? "—" : number(value))])),
+    opsElement("p", "최근 미시도는 지난 14일간 등록한 후보입니다. 시각 대기는 재시도 예정 시각이 남은 항목이고, 재등장 대기는 최근 목록에 다시 올라올 때 확인합니다. 출처별 수집 시각과 접근 제한은 별도입니다."));
+  if (report.ai.some(row => row.retry_truncated)) {
+    pending.append(opsElement("p", "표본으로 표시한 출처는 최근·과거 경로별 마지막 시도 50건씩만 집계했습니다."));
+  }
   root.append(pending);
 }
 

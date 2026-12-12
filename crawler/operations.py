@@ -94,16 +94,39 @@ def _state(result, lane, timestamp):
     return state
 
 
-def statements(lane, result, usage, size_bytes, now):
+def statements(lane, result, usage, size_bytes, now, *, history=None):
     hour = int(now.timestamp()) // 3600
     stamp = now.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    if lane == 'topics':
+        # Same hourly workflow, distinct D1 client. Only patch the topics
+        # event. This step must never overwrite the news collector's health.
+        lane = 'game'
+        status = {'completed': 'success', 'partial': 'partial'}.get(result.get('status'), 'failure')
+        clock = 'success_at' if status == 'success' else 'problem_at'
+        state = {'topics': {'at': stamp, 'status': status, clock: stamp}}
+    else:
+        state = _state(result, lane, stamp)
+    read, written = usage['rows_read'], usage['rows_written']
+    if (lane == 'ai' and isinstance(history, dict)
+            and history.get('status') in ('success', 'failure', 'partial', 'deferred')):
+        event = {'status': history['status'], 'at': stamp, 'reports': None}
+        if type(history.get('reports')) is int and 0 <= history['reports'] <= 3:
+            event['reports'] = history['reports']
+        if event['status'] == 'success':
+            event['success_at'] = stamp
+        elif event['status'] != 'deferred':
+            event['problem_at'] = stamp
+        state['history'] = event
+        if all(type(history.get(key)) is int and history[key] >= 0 for key in ('rows_read', 'rows_written')):
+            read += history['rows_read']
+            written += history['rows_written']
     return [
-        (_HOURLY, [hour % 192, hour, size_bytes, usage['rows_read'], usage['rows_written'], stamp]),
-        (_LANE, [lane, stamp, json.dumps(_state(result, lane, stamp), separators=(',', ':'))]),
+        (_HOURLY, [hour % 192, hour, size_bytes, read, written, stamp]),
+        (_LANE, [lane, stamp, json.dumps(state, separators=(',', ':'))]),
     ]
 
 
-def record_run(client, result, lane):
+def record_run(client, result, lane, *, history=None):
     """Record completed client work, excluding these two control writes.
 
     No new retries, workflow credentials or external notifications. When the
@@ -114,7 +137,8 @@ def record_run(client, result, lane):
     try:
         usage = client.usage_summary()
         if usage['statement_count'] and not client.budget_status().get('stop_reason'):
-            client.batch(statements(lane, result, usage, client.last_size_after, datetime.now(timezone.utc)),
+            client.batch(statements(lane, result, usage, client.last_size_after, datetime.now(timezone.utc),
+                                    history=history),
                          label='operations')
     except Exception:
         import sys

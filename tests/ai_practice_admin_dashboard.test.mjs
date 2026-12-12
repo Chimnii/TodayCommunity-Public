@@ -56,8 +56,11 @@ test("management fetches bounded metrics, suppresses late logout responses and h
   assert.equal(h.calls.length, 0);
   h.showManagement();
   const data = { size_bytes: 320000000, limits: { bytes: 500000000, rows_read: 5000000, rows_written: 100000 },
-    usage: { rows_read: 3465, rows_written: 1200, runs: 3 }, account: [], dc: [], registration: { entries: 6 },
-    ai: [{ source_key: "ai-practice-hermes", name: "Hermes", last_status: "failed", recent: 51, recent_retries: 0, backfill_retries: 0 }],
+    usage: { rows_read: 3465, rows_written: 1200, runs: 3 },
+    account: [{ utc_day: "2026-12-10", rows_read: 19350, rows_written: 87350, sampled_at: "2026-12-10T14:20:00Z" }],
+    dc: [], registration: { entries: 6 },
+    ai: [{ source_key: "ai-practice-hermes", name: "Hermes", last_status: "failed", recent: 51,
+      retry_ready: 2, retry_held: 49, retry_waiting: 1, retry_truncated: true }],
     as_of: "2026-12-10T14:30:00Z", utc_day: "2026-12-10", lanes: [] };
   h.setFetch(async (path, options) => {
     assert.equal(path, "/api/operations");
@@ -67,6 +70,9 @@ test("management fetches bounded metrics, suppresses late logout responses and h
   await h.loadOperations();
   assert.match(textOf(h.elements.operations), /180\.00 MB/);
   assert.match(textOf(h.elements.operations), /Hermes 실패/);
+  assert.match(textOf(h.elements.operations), /계정 전체.*87,350행/);
+  assert.match(textOf(h.elements.operations), /재등장 대기/);
+  assert.match(textOf(h.elements.operations), /표본으로 표시한 출처/);
   assert.match(textOf(h.elements.operations), /50\+/);
   let release;
   h.setFetch(() => new Promise(resolve => { release = resolve; }));

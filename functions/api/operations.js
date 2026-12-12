@@ -22,6 +22,10 @@ function clocks(row) {
   for (const [source, event] of Object.entries(states)) {
     if (!/^[a-z0-9_-]{1,64}$/u.test(source) || !["success", "failure", "critical", "deferred", "partial"].includes(event?.status)) continue;
     const progress = {};
+    if (row.lane === "ai" && source === "history" &&
+        Number.isSafeInteger(event.reports) && event.reports >= 0 && event.reports <= 3) {
+      progress.reports = event.reports;
+    }
     if (row.lane === "finalize" && sources.includes(source)) {
       for (const key of ["intervals", "unordered"]) {
         if (Number.isSafeInteger(event[key]) && event[key] >= 0 && event[key] <= 10000) progress[key] = event[key];
@@ -31,6 +35,41 @@ function clocks(row) {
       success_at: iso(event.success_at), problem_at: iso(event.problem_at) });
   }
   return { lane: row.lane, at: iso(row.sampled_at), events };
+}
+
+// Mirror the unattended retry gate in storage._pending_current. A URL on
+// the current listing has a separate, higher priority path. Do not turn
+// this operator sample into scans across the full queue and decisions.
+function retries(kind) {
+  return `(SELECT json_group_array(bucket) FROM (
+    SELECT CASE
+              WHEN EXISTS (SELECT 1 FROM posts p WHERE p.archive_key='ai-practice'
+                           AND p.canonical_post_key='ai-practice:'||q.item_id)
+                OR EXISTS (SELECT 1 FROM ai_practice_candidates c WHERE c.item_id=q.item_id AND
+                    (c.post_id IS NOT NULL OR NOT CASE WHEN json_valid(q.descriptor_json)
+                      THEN coalesce(json_type(q.descriptor_json,'$.metadata.followup_cursor')='object',0) ELSE 0 END))
+              THEN 0
+              WHEN (q.work_kind='recent' AND (q.discovered_at>=strftime('%Y-%m-%dT%H:%M:%SZ','now','-14 days')
+                     OR (q.status='pending' AND q.last_error IS NULL))) OR CASE WHEN json_valid(q.descriptor_json)
+                     THEN json_type(q.descriptor_json,'$.metadata.followup_cursor')='object' ELSE 0 END
+              THEN CASE WHEN q.next_attempt_at IS NULL OR julianday(q.next_attempt_at)<=julianday('now')
+                THEN 1 ELSE 2 END
+              ELSE 3 END AS bucket
+      FROM ai_practice_queue q INDEXED BY idx_ai_queue_pick
+      WHERE q.source_key=s.source_key AND q.work_kind='${kind}' AND coalesce(q.last_attempt_at,'')>''
+        AND ${queueEligible} AND q.status IN ('pending','retry','blocked','oversized')
+      ORDER BY coalesce(q.last_attempt_at,'') DESC,q.discovered_at DESC,q.item_id DESC LIMIT 51
+    )) AS ${kind}_buckets`;
+}
+
+function attempts({ recent_buckets, backfill_buckets, ...row }) {
+  const groups = [recent_buckets, backfill_buckets].map(value => JSON.parse(value));
+  const sampled = groups.flatMap(group => group.slice(0, 50));
+  return { ...row, retry_at: iso(row.retry_at),
+    retry_ready: sampled.filter(n => n === 1).length,
+    retry_waiting: sampled.filter(n => n === 2).length,
+    retry_held: sampled.filter(n => n === 3).length,
+    retry_truncated: groups.some(group => group.length > 50) };
 }
 
 // Only the active window is sampled here. 51 and 501 mean "more than 50/500".
@@ -60,9 +99,7 @@ const queries = [
       WHERE q.source_key=s.source_key AND q.work_kind='recent' AND coalesce(q.last_attempt_at,'')=''
         AND q.discovered_at>=strftime('%Y-%m-%dT%H:%M:%SZ','now','-14 days') AND ${queueEligible}
         AND q.status IN ('pending','retry','blocked','oversized') LIMIT 51)) AS recent,
-    ${["recent", "backfill"].map(kind => `(SELECT count(*) FROM (SELECT 1 FROM ai_practice_queue q INDEXED BY idx_ai_queue_pick
-      WHERE q.source_key=s.source_key AND q.work_kind='${kind}' AND coalesce(q.last_attempt_at,'')>''
-        AND ${queueEligible} AND q.status IN ('pending','retry','blocked','oversized') LIMIT 51)) AS ${kind}_retries`).join(",")}
+    ${retries("recent")}, ${retries("backfill")}
     FROM sources s LEFT JOIN ai_practice_source_state c ON c.source_key=s.source_key
     LEFT JOIN ai_practice_discovery_state d ON d.source_key=s.source_key AND d.lane='recent'
     WHERE s.archive_key='ai-practice' ORDER BY s.source_key`,
@@ -115,7 +152,7 @@ export async function onRequest(context) {
       size_bytes: size > 0 ? size : null, trend, usage, account: account.filter(r =>
         r.utc_day <= utcDay && Date.parse(r.utc_day) >= Date.parse(utcDay) - 7 * 86400000),
       rank: rank || null, lanes: lanes.map(clocks), dc, registration, history,
-      ai: ai.map(row => ({ ...row, retry_at: iso(row.retry_at) })),
+      ai: ai.map(attempts),
     }, 200, identity.cookies_to_clear);
   } catch (error) {
     return reply({ error: "운영 현황을 불러오지 못했습니다." },

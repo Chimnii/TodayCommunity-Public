@@ -98,6 +98,42 @@ class OperationsTest(unittest.TestCase):
             self.assertEqual(before[source], after[source])
         self.assertEqual(after['anthropic']['status'], 'success')
 
+    def test_history_costs_are_counted_once_without_affecting_collection_health(self):
+        def sample(delta, history):
+            for sql, args in statements('ai', {'status': 'not_due'}, dict(rows_read=7, rows_written=4),
+                                        123456, START + timedelta(minutes=delta), history=history):
+                self.db.execute(sql, args)
+
+        sample(0, dict(status='success', rows_read=14, rows_written=3, reports=2, secret='private'))
+        state = self.state('ai')
+        self.assertEqual(state['history']['reports'], 2)
+        self.assertNotIn('private', str(state))
+        sample(1, dict(status='failure', reports=1700, rows_read=None, rows_written=-1))
+        after = self.state('ai')
+        self.assertNotIn('reports', after['history'])
+        self.assertEqual(after['history']['success_at'], state['history']['success_at'])
+        self.assertTrue(after['history']['problem_at'])
+        self.assertEqual(after['pipeline']['status'], state['pipeline']['status'])
+        self.assertEqual(self.db.execute('SELECT rows_read,rows_written,runs,size_bytes FROM operations_hourly')
+                         .fetchone(), (28, 11, 2, 123456))
+
+    def test_same_job_distinct_topic_client_keeps_game_source_clocks(self):
+        self.add()
+        self.add(1, 'topics', {'status': 'partial', 'text': 'private'})
+        topic = self.state('game')['topics']
+        self.assertEqual(topic['status'], 'partial')
+        self.assertNotIn('private', str(topic))
+        self.assertEqual(self.state('game')['inven']['success_at'], '2026-12-12T23:50:00Z')
+        self.add(2)
+        self.assertEqual(self.state('game')['topics'], topic)
+        self.add(3, 'topics', {'status': 'completed'})
+        after = self.state('game')
+        self.assertEqual(after['topics']['problem_at'], topic['problem_at'])
+        self.assertEqual(after['topics']['status'], 'success')
+        self.assertEqual(after['pipeline']['at'], '2026-12-12T23:52:00Z')
+        self.assertEqual(self.db.execute('SELECT rows_read,rows_written,runs FROM operations_hourly')
+                         .fetchone(), (892, 84, 4))
+
     def test_finalization_summarizes_progress_without_paths_and_preserves_hard_failure(self):
         key = 'dcinside-singularity'
         row = {'target': key, 'status': 'partial', 'phases': [

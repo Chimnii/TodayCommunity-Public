@@ -109,7 +109,8 @@ p {
 .operations-panel p { margin-bottom: 8px; color: #505e70; }
 .operations-panel .ops-warning { color: #8a4512; font-weight: 600; }
 .operations-panel details { border-top: 1px solid var(--border); }
-.operations-panel summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.operations-panel summary { cursor: pointer; padding: 12px 0; font-weight: 600; word-break: keep-all; }
+.ops-sample { display: block; margin-top: 4px; font-weight: 400; color: #505e70; font-size: 13px; }
 .operations-panel summary:focus-visible { outline: 2px solid var(--primary); }
 .ops-overview {
   margin: 0 0 12px;

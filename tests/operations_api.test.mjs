@@ -88,7 +88,54 @@ test("admin snapshot reads bounded active ranges, separates UTC usage and preser
   assert.equal(body.ai.find(row => row.source_key === "ai-practice-hermes").recent, 51);
   assert.equal(body.registration.entries, 12);
   assert.doesNotMatch(JSON.stringify(body), /PRIVATE|token_hash|canonical_url|secret_url|descriptor_json/u);
-  assert.ok(db.reads.every(sql => !/\b(?:posts|ai_practice_candidates|crawl_runs)\b/iu.test(sql)));
+  assert.ok(db.reads.every(sql => !/\bcrawl_runs\b/iu.test(sql)));
+  const [queueProbe] = db.reads.filter(sql => sql.includes("recent_buckets"));
+  const steps = db.sqlite.prepare("EXPLAIN QUERY PLAN " + queueProbe).all().map(r => r.detail);
+  assert.equal(steps.filter(step => step.includes("idx_ai_queue_pick")).length, 3);
+  assert.equal(steps.filter(step => /^SEARCH [pc] USING .*INDEX .*\b(?:archive_key|item_id)=/u.test(step)).length, 4);
+  assert.ok(steps.every(step => !/^SCAN [pcq]\b/u.test(step)));
+});
+
+test("old attempts wait for listing while fresh attempts, scheduled retries and comment continuations stay distinct", async t => {
+  const db = database(t);
+  const insert = db.sqlite.prepare(`INSERT INTO ai_practice_queue
+    (item_id,source_key,canonical_url,descriptor_json,work_kind,status,last_attempt_at,next_attempt_at,discovered_at,updated_at)
+    VALUES(?,'ai-practice-hermes',?,?,?,?,'2026-01-01',?,?,?)`);
+  const now = new Date().toISOString();
+  const old = "2022-01-01T00:00:00Z";
+  const add = (id, kind, status, discovered, next = null, data = "{}") =>
+    insert.run(id, "PRIVATE" + id, data, kind, status, next, discovered, now);
+  add("fresh", "recent", "retry", now);
+  add("held", "recent", "blocked", old);
+  add("old", "backfill", "oversized", old);
+  add("comments", "backfill", "retry", old, old, '{"metadata":{"followup_cursor":{}}}');
+  add("pending", "backfill", "pending", old);
+  add("interrupted", "recent", "pending", old);
+  add("overflow", "recent", "pending", old);
+  db.sqlite.exec("UPDATE ai_practice_queue SET last_error='Waiting for the next model batch' WHERE item_id='overflow'");
+  add("later", "recent", "retry", now, "2099-01-01T00:00:00Z");
+  add("review", "recent", "review", now);
+  add("processed", "recent", "processed", now);
+  add("published", "recent", "retry", now, null, '{"metadata":{"followup_cursor":{}}}');
+  db.sqlite.exec("UPDATE ai_practice_queue SET last_attempt_at='2026-01-02' WHERE item_id='published'");
+  db.sqlite.exec(`INSERT INTO posts(source_key,archive_key,canonical_post_key,external_post_id,post_url,
+    subject,title,created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by,status)
+    VALUES('ai-practice-hermes','ai-practice','ai-practice:published','published','PRIVATE','',
+      'PRIVATE','2026-01-01','','2026-01-01','2026-01-01','2026-01-01','ai','hidden');`);
+  db.sqlite.prepare("INSERT INTO operations_lanes VALUES('ai',?,?)").run(now,
+    JSON.stringify({ history: { status: "success", at: now, reports: 2, token: "PRIVATE" } }));
+  const data = await (await get(db)).json();
+  const find = body => body.ai.find(row => row.source_key === "ai-practice-hermes");
+  const row = find(data);
+  assert.deepEqual([row.retry_ready, row.retry_waiting, row.retry_held, row.retry_truncated], [3, 1, 4, false]);
+  assert.equal(data.lanes.find(lane => lane.lane === "ai").events[0].reports, 2);
+  assert.doesNotMatch(JSON.stringify(data), /PRIVATE|_buckets|followup_cursor/);
+  for (let i = 0; i < 90; i++) add("many" + i, "recent", "retry", now);
+  const sampled = find(await (await get(db)).json());
+  assert.equal(sampled.retry_truncated, true);
+  // The first 50 recent entries include one protected post. It must
+  // consume a sample slot without counting as pending work.
+  assert.equal(sampled.retry_ready + sampled.retry_waiting + sampled.retry_held, 52);
 });
 
 test("growth starts after a one-off storage reduction and preserves usage and aggregate-only maintenance", async t => {
