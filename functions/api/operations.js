@@ -1,0 +1,103 @@
+import { AuthConfigurationError, resolveAuthIdentity } from "./_auth.js";
+
+const limits = { bytes: 500_000_000, rows_read: 5_000_000, rows_written: 100_000 };
+const iso = value => typeof value === "string" && Number.isFinite(Date.parse(value))
+  ? new Date(value).toISOString() : null;
+const stages = ["title", "body", "selected", "approved"];
+const sources = ["dcinside-singularity", "dcinside-ai-utilize"];
+const queueEligible = `(q.processed_instruction_version IS NULL OR CASE WHEN json_valid(q.descriptor_json)
+  THEN json_type(q.descriptor_json,'$.metadata.followup_cursor')='object' ELSE 0 END)`;
+
+function reply(body, status, cookies = []) {
+  const headers = new Headers({ "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "private, no-store", Vary: "Cookie", "X-Robots-Tag": "noindex, nofollow",
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
+  for (const cookie of cookies) headers.append("Set-Cookie", cookie);
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function clocks(row) {
+  const states = JSON.parse(row.state_json);
+  const events = [];
+  for (const [source, event] of Object.entries(states)) {
+    if (!/^[a-z0-9_-]{1,64}$/u.test(source) || !["success", "failure", "critical", "deferred", "partial"].includes(event?.status)) continue;
+    events.push({ source, status: event.status, at: iso(event.at),
+      success_at: iso(event.success_at), problem_at: iso(event.problem_at) });
+  }
+  return { lane: row.lane, at: iso(row.sampled_at), events };
+}
+
+// Only the active window is sampled here. 51 and 501 mean "more than 50/500".
+// No COUNT over the history of posts, evaluations, manifests or queue items.
+const queries = [
+  `SELECT hour_utc,size_bytes,rows_read,rows_written,runs,sampled_at FROM operations_hourly`,
+  `SELECT lane,sampled_at,state_json FROM operations_lanes`,
+  `SELECT utc_day,rows_read,rows_written,sampled_at FROM operations_account ORDER BY utc_day DESC`,
+  `SELECT mode,revision,(SELECT count(*) FROM archive_rank_groups WHERE needs_work=1) AS waiting,
+    (SELECT count(*) FROM json_each(groups_json)) AS groups_count FROM archive_rank_state WHERE id=1`,
+  `SELECT s.source_key,
+    (SELECT newest_created_at FROM coverage_intervals c WHERE c.source_key=s.source_key
+      ORDER BY newest_post_id DESC LIMIT 1) AS covered_at,
+    ${stages.map(stage => `(SELECT count(*) FROM (SELECT 1 FROM dc_curation_queue q INDEXED BY idx_dc_curation_pending
+      WHERE q.source_key=s.source_key AND q.stage='${stage}' AND q.payload IS NOT NULL LIMIT 501)) AS ${stage}`).join(",")}
+    FROM sources s WHERE s.source_key IN ('${sources.join("','")}') ORDER BY s.source_key DESC`,
+  `SELECT s.source_key,s.board_name AS name,c.last_success_at,c.last_attempt_at,c.last_status,
+    CASE WHEN json_valid(d.scope_json) THEN json_extract(d.scope_json,'$.blocked_until') END AS retry_at,
+    (SELECT count(*) FROM (SELECT 1 FROM ai_practice_queue q INDEXED BY idx_ai_queue_pick
+      WHERE q.source_key=s.source_key AND q.work_kind='recent' AND coalesce(q.last_attempt_at,'')=''
+        AND q.discovered_at>=strftime('%Y-%m-%dT%H:%M:%SZ','now','-14 days') AND ${queueEligible}
+        AND q.status IN ('pending','retry','blocked','oversized') LIMIT 51)) AS recent,
+    ${["recent", "backfill"].map(kind => `(SELECT count(*) FROM (SELECT 1 FROM ai_practice_queue q INDEXED BY idx_ai_queue_pick
+      WHERE q.source_key=s.source_key AND q.work_kind='${kind}' AND coalesce(q.last_attempt_at,'')>''
+        AND ${queueEligible} AND q.status IN ('pending','retry','blocked','oversized') LIMIT 51)) AS ${kind}_retries`).join(",")}
+    FROM sources s LEFT JOIN ai_practice_source_state c ON c.source_key=s.source_key
+    LEFT JOIN ai_practice_discovery_state d ON d.source_key=s.source_key AND d.lane='recent'
+    WHERE s.archive_key='ai-practice' ORDER BY s.source_key`,
+  `SELECT coalesce(sum(item_count-registration_offset),0) AS entries,count(*) AS manifests
+    FROM (SELECT registration_offset,item_count FROM ai_practice_discovery_manifests
+          WHERE manifest_id GLOB 'live:*' AND status='pending' AND lane='recent'
+            AND registration_offset<item_count LIMIT 101)`,
+];
+
+export async function onRequest(context) {
+  let identity;
+  try {
+    if (context.request.method !== "GET") return reply({ error: "조회만 지원합니다." }, 405);
+    identity = await resolveAuthIdentity(context.request, context.env);
+    if (identity.state !== "admin" || !identity.capabilities?.manage_rules) {
+      return reply({ error: "관리자 로그인이 필요합니다." }, 401, identity.cookies_to_clear);
+    }
+    const db = context.env.DB;
+    const batch = await db.batch(queries.map(sql => db.prepare(sql)));
+    if (batch.length !== queries.length || batch.some(r => !Array.isArray(r?.results) || r.success === false)) {
+      throw new Error("Incomplete operations snapshot");
+    }
+    const [hourly, lanes, account, [rank], dc, ai, [registration]] = batch.map(r => r.results);
+    const now = Date.now();
+    const utcDay = new Date(now).toISOString().slice(0, 10);
+    const hour = Math.floor(now / 3600000);
+    const usage = { rows_read: 0, rows_written: 0, runs: 0 };
+    let baseline = null;
+    for (const item of hourly) {
+      if (item.hour_utc > hour || item.hour_utc <= hour - 192) continue;
+      if (item.sampled_at.slice(0, 10) === utcDay) {
+        for (const key of Object.keys(usage)) usage[key] += Number(item[key]);
+      }
+      if (item.size_bytes > 0 && (!baseline || baseline.sampled_at > item.sampled_at)) baseline = item;
+    }
+    const size = Number(batch[0].meta?.size_after);
+    const days = baseline && (now - Date.parse(baseline.sampled_at)) / 86400000;
+    const trend = days >= 1 / 24 && size > 0 ? {
+      since: baseline.sampled_at, bytes_per_day: Math.round((size - baseline.size_bytes) / days),
+    } : null;
+    return reply({ as_of: new Date(now).toISOString(), utc_day: utcDay, limits,
+      size_bytes: size > 0 ? size : null, trend, usage, account: account.filter(r =>
+        r.utc_day <= utcDay && Date.parse(r.utc_day) >= Date.parse(utcDay) - 7 * 86400000),
+      rank: rank || null, lanes: lanes.map(clocks), dc, registration,
+      ai: ai.map(row => ({ ...row, retry_at: iso(row.retry_at) })),
+    }, 200, identity.cookies_to_clear);
+  } catch (error) {
+    return reply({ error: "운영 현황을 불러오지 못했습니다." },
+      error instanceof AuthConfigurationError ? 503 : 500, identity?.cookies_to_clear);
+  }
+}

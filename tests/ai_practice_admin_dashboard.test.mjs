@@ -44,11 +44,42 @@ function harness() {
     crypto: { randomUUID: () => `test-uuid-${String(++eventNumber).padStart(16, "0")}` },
     fetch: async (path, options) => { calls.push({ path, options }); return handler(path, options); } });
   vm.runInContext(script.replace(/void initialize\(\);\s*$/, "")
-    + "\nglobalThis.adminTest = { elements, aiRules, showManagement, showLogin, loadAiRules, saveAiRules, initialize };", context);
+    + "\nglobalThis.adminTest = { elements, aiRules, showManagement, showLogin, loadAiRules, saveAiRules, loadOperations, initialize };", context);
   return { ...context.adminTest, calls, setFetch: callback => { handler = callback; } };
 }
 function edit(h, value) { h.elements.aiContent.value = value; h.elements.aiContent.events.input(); }
 function textOf(node) { return [node.textContent, ...node.children.map(textOf)].join(" "); }
+
+test("management fetches bounded metrics, suppresses late logout responses and handles expired credentials", async () => {
+  const h = harness();
+  await h.loadOperations();
+  assert.equal(h.calls.length, 0);
+  h.showManagement();
+  const data = { size_bytes: 320000000, limits: { bytes: 500000000, rows_read: 5000000, rows_written: 100000 },
+    usage: { rows_read: 3465, rows_written: 1200, runs: 3 }, account: [], dc: [], registration: { entries: 6 },
+    ai: [{ source_key: "ai-practice-hermes", name: "Hermes", last_status: "failed", recent: 51, recent_retries: 0, backfill_retries: 0 }],
+    as_of: "2026-12-10T14:30:00Z", utc_day: "2026-12-10", lanes: [] };
+  h.setFetch(async (path, options) => {
+    assert.equal(path, "/api/operations");
+    assert.equal(options.cache, "no-store");
+    return response(data);
+  });
+  await h.loadOperations();
+  assert.match(textOf(h.elements.operations), /180\.00 MB/);
+  assert.match(textOf(h.elements.operations), /Hermes 실패/);
+  assert.match(textOf(h.elements.operations), /50\+/);
+  let release;
+  h.setFetch(() => new Promise(resolve => { release = resolve; }));
+  const late = h.loadOperations();
+  h.showLogin();
+  release(response(data));
+  await late;
+  assert.equal(textOf(h.elements.operations), "");
+  h.showManagement();
+  h.setFetch(async () => response({}, 401));
+  await h.loadOperations();
+  assert.equal(h.elements.managementPanel.hidden, true);
+});
 
 test("admin can load, edit, save, reload and re-edit one complete AI policy without claiming full application", async () => {
   const h = harness();

@@ -104,6 +104,44 @@ p {
   box-shadow: 0 8px 24px rgb(24 39 58 / 5%);
 }
 
+.operations-panel { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.operations-panel h3 { margin: 24px 0 8px; }
+.operations-panel p { margin-bottom: 8px; color: #505e70; }
+.operations-panel .ops-warning { color: #8a4512; font-weight: 600; }
+.operations-panel details { border-top: 1px solid var(--border); }
+.operations-panel summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.operations-panel summary:focus-visible { outline: 2px solid var(--primary); }
+.ops-overview {
+  margin: 0 0 12px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px;
+  background: var(--background);
+  border-block: 1px solid var(--border);
+}
+.ops-overview dt { color: #505e70; font-size: 13px; }
+.ops-overview dd { font-size: 15px; font-weight: 700; margin: 4px 0 0; }
+.ops-table, .ops-overview { font-variant-numeric: tabular-nums; }
+.ops-table {
+  width: 100%;
+  margin-bottom: 8px;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+.ops-table th, .ops-table td { padding: 8px; border-bottom: 1px solid var(--border); }
+.ops-table thead { background: var(--background); }
+
+@media (max-width: 800px) {
+  .ops-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ops-table, .ops-table tbody, .ops-table tr, .ops-table th { display: block; }
+  .ops-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ops-table th { background: var(--background); padding: 6px; }
+  .ops-table td { display: flex; justify-content: space-between; gap: 6px; text-align: right; padding: 5px 6px; }
+  .ops-table td::before { content: attr(data-label); color: #505e70; flex: none; }
+}
+
 .back-link {
   justify-self: start;
 }
@@ -335,7 +373,20 @@ a:focus-visible {
 
   .management-heading {
     align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: 16px;
   }
+  .management-heading p { font-size: 14px; margin: 0; }
+  .management-heading .management-actions { align-self: stretch; }
+  .management-heading .button { flex: 1; }
+  .panel { padding: 16px; }
+  .panel h2 { font-size: 20px; }
+  .links-heading { flex-wrap: wrap; }
+  .links-heading h2 { margin-bottom: 0; }
+  .ops-overview { padding: 10px; gap: 10px; }
+  .ops-overview dd { font-size: 14px; }
+  .operations-panel p { word-break: keep-all; }
 
   #login-form {
     grid-template-columns: 1fr;

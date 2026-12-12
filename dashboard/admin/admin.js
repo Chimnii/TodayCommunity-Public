@@ -15,6 +15,9 @@ const elements = {
   refreshButton: document.querySelector("#refresh-button"),
   linksStatus: document.querySelector("#links-status"),
   linkList: document.querySelector("#link-list"),
+  operations: document.querySelector("#operations-report"),
+  operationsRefresh: document.querySelector("#operations-refresh"),
+  operationsStatus: document.querySelector("#operations-status"),
   aiForm: document.querySelector("#ai-rules-form"),
   aiContent: document.querySelector("#ai-rules-content"),
   aiCount: document.querySelector("#ai-rules-count"),
@@ -45,8 +48,9 @@ function setStatus(element, message = "", kind = "") {
   }
 }
 
-async function requestJson(path, { method = "GET", body, write = false } = {}) {
+async function requestJson(path, { method = "GET", body, write = false, documentOnly = false } = {}) {
   const headers = { Accept: "application/json" };
+  if (documentOnly) headers["X-TodayCommunity-Document"] = "1";
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     headers["X-TodayCommunity-Auth"] = "1";
@@ -76,6 +80,13 @@ async function requestJson(path, { method = "GET", body, write = false } = {}) {
 
 function showLogin(message = "") {
   clearAiRules();
+  elements.operations.replaceChildren();
+  elements.operationsRefresh.disabled = false;
+  setStatus(elements.operationsStatus);
+  elements.linkList.replaceChildren();
+  elements.secretUrl.value = "";
+  setStatus(elements.linksStatus);
+  setStatus(elements.createStatus);
   elements.loginPanel.hidden = false;
   elements.managementPanel.hidden = true;
   elements.secretResult.hidden = true;
@@ -141,7 +152,13 @@ function renderAiApplication(payload) {
     elements.aiMeta.append(term, description);
   }
   const application = payload.application || {};
+  if (!payload.application) {
+    elements.aiSources.replaceChildren();
+    elements.aiApplication.textContent = "최근 대기열은 운영 현황에서 볼 수 있습니다. 전체 후보 집계를 누르면 보존된 과거 기록까지 읽습니다.";
+    return;
+  }
   elements.aiApplication.textContent = `등록된 후보 ${application.total_count || 0}개 (중복 제외) · 등록 전 발견 항목 ${application.manifest_pending_count || 0}개 (중복 가능) · 기존 판정 보존 ${application.preserved_count || 0}개 · 신규·미완료 처리 대기 ${application.pending_count || 0}개 · 실패·재시도 ${application.failed_count || 0}개 · 크기 초과 ${application.oversized_count || 0}개 · 검토 ${application.review_count || 0}개`;
+  elements.aiApplication.textContent += ` · 발견 항목 중 등록 중지 ${application.paused_count || 0}개 · 대기 중 과거 미시도 ${application.historical_count || 0}개`;
   elements.aiSources.replaceChildren();
   const labels = { ok: "정상", success: "정상", processed: "처리됨", pending: "대기", retry: "재시도",
     failed: "실패", partial: "일부 처리", blocked: "접근 차단", not_started: "시작 전", complete: "범위 완료", running: "진행 중" };
@@ -156,7 +173,7 @@ function renderAiApplication(payload) {
       `등록 후보 ${source.total_count || 0} (중복 제외) · 등록 전 발견 ${source.manifest_pending_count || 0} (중복 가능)`,
       `대기 ${source.pending_count || 0} · 실패·재시도 ${source.failed_count || 0} · 크기 초과 ${source.oversized_count || 0} · 검토 ${source.review_count || 0}`,
       `최근 수집 ${labels[source.last_status] || source.last_status || "시작 전"} · ${formatDate(source.last_attempt_at)}`,
-      `과거 탐색 ${backfill.complete ? "기록 범위 완료" : labels[backfill.status] || backfill.status || "시작 전"}`,
+      `과거 미시도 ${source.historical_count || 0} · 등록 중지 ${source.paused_count || 0} · 과거 탐색 중지 전 ${backfill.complete ? "기록 범위 완료" : labels[backfill.status] || backfill.status || "시작 전"}`,
       backfill.last_error ? `탐색 오류: ${backfill.last_error}` : "",
     ]) {
       if (!text) continue;
@@ -191,13 +208,13 @@ async function loadAiRules(replaceDraft = false) {
   updateAiControls();
   setStatus(elements.aiStatus, "선정기준과 적용 상태를 불러오는 중입니다.");
   try {
-    const payload = await requestJson("/api/ai-practice/rules");
+    const payload = await requestJson("/api/ai-practice/rules", { documentOnly: replaceDraft });
     if (!aiRules.active || epoch !== aiRules.epoch) return;
     renderAiApplication(payload);
     if (editVersion === aiRules.editVersion && (replaceDraft || wasClean)) adoptAiDocument(payload.document);
     setStatus(elements.aiStatus, aiRules.baseRevision !== payload.document.revision
       ? "새 저장 버전이 있습니다. 편집 내용을 보관한 뒤 저장본을 불러와 주세요."
-      : "저장된 기준과 현재 대기열을 불러왔습니다.");
+      : payload.application ? "저장된 기준과 전체 집계를 불러왔습니다." : "저장된 기준을 불러왔습니다.");
   } catch (error) {
     if (epoch !== aiRules.epoch) return;
     if (error instanceof ApiError && error.status === 401) { showLogin("관리자 세션이 만료되었습니다. 다시 로그인해 주세요."); return; }
@@ -219,7 +236,7 @@ async function saveAiRules() {
   updateAiControls();
   setStatus(elements.aiStatus, "선정기준을 저장하는 중입니다.");
   try {
-    const payload = await requestJson("/api/ai-practice/rules", { method: "POST", body: aiRules.attempt, write: true });
+    const payload = await requestJson("/api/ai-practice/rules", { method: "POST", body: aiRules.attempt, write: true, documentOnly: true });
     if (!aiRules.active || epoch !== aiRules.epoch) return;
     renderAiApplication(payload);
     adoptAiDocument(payload.document);
@@ -234,6 +251,144 @@ async function saveAiRules() {
     setStatus(elements.aiStatus, `${error.message} 편집 내용은 유지됩니다.`, "error");
   } finally {
     if (epoch === aiRules.epoch) { aiRules.busy = false; updateAiControls(); }
+  }
+}
+
+const laneNames = { dc: "디시 최신", fm: "뮌헨", finalize: "디시 최종 검사", curation: "디시 선별", game: "게임소식", ai: "AI 실전" };
+const sourceNames = { "dcinside-singularity": "특갤", "dcinside-ai-utilize": "에활갤",
+  "fmkorea-bayern-board": "바이에른 게시판", "fmkorea-best-bayern-search": "포텐 바이에른",
+  "fmkorea-best-munich-search": "포텐 뮌헨", inven: "인벤", gameinsight: "게임인사이트",
+  thisisgame: "디스이즈게임", gamemeca: "게임메카" };
+const healthNames = { success: "성공", partial: "일부 처리", critical: "점검 필요", failure: "실패",
+  failed: "실패", deferred: "보류", ok: "성공", blocked: "차단", not_due: "시간 대기" };
+const number = value => Number(value).toLocaleString("ko-KR");
+const bounded = (value, max) => value > max ? `${max}+` : number(value);
+const mb = bytes => `${(bytes / 1e6).toFixed(2)} MB`;
+const percent = (n, limit) => `${number(n)}행 (${(100 * n / limit).toFixed(1)}%)`;
+
+function opsElement(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function opsTable(labels, data) {
+  const table = opsElement("table", "", "ops-table");
+  const head = opsElement("thead");
+  const tr = opsElement("tr");
+  for (const label of labels) tr.append(opsElement("th", label));
+  head.append(tr);
+  const body = opsElement("tbody");
+  for (const row of data) {
+    const line = opsElement("tr");
+    for (const [index, text] of row.entries()) {
+      const cell = opsElement(index ? "td" : "th", String(text));
+      cell.dataset.label = labels[index];
+      line.append(cell);
+    }
+    body.append(line);
+  }
+  table.append(head, body);
+  return table;
+}
+
+function renderOperations(report) {
+  const { size_bytes: size, usage, limits, rank, trend, registration } = report;
+  const root = elements.operations;
+  const overview = opsElement("dl", "", "ops-overview");
+  function metric(label, value, warn = false) {
+    const section = opsElement("div");
+    section.append(opsElement("dt", label), opsElement("dd", value, warn ? "ops-warning" : ""));
+    overview.append(section);
+  }
+  metric("DB 여유", size ? mb(Math.max(0, limits.bytes - size)) : "확인 중", size >= limits.bytes * 0.85);
+  metric("하루 평균 증감", trend ? (trend.bytes_per_day > 0 ? "+" : "") + mb(trend.bytes_per_day) : "표본 수집 중");
+  metric("오늘 수집 읽기", usage.runs ? percent(usage.rows_read, limits.rows_read) : "기록 없음", usage.rows_read >= limits.rows_read * 0.8);
+  metric("오늘 수집 쓰기", usage.runs ? percent(usage.rows_written, limits.rows_written) : "기록 없음", usage.rows_written >= limits.rows_written * 0.8);
+  const period = trend ? ` · ${formatDate(trend.since)} 이후 평균` : " · 1시간 이상 관측하면 증감 표시";
+  const storage = size ? `${mb(size)} / ${mb(limits.bytes)} 사용` : "DB 크기 확인 중";
+  const rows = report.account.map(row => [row.utc_day, percent(row.rows_read, limits.rows_read),
+    percent(row.rows_written, limits.rows_written), formatDate(row.sampled_at)]);
+  const detail = opsElement("details");
+  detail.append(opsElement("summary", "계정 전체 사용량 · Cloudflare 조회 기록"));
+  if (rows.length) detail.append(opsTable(["기준일(UTC)", "읽기", "쓰기", "확인 시각"], rows));
+  else detail.append(opsElement("p", "최근 8일간 확인한 계정 기록이 없습니다."));
+  detail.append(opsElement("p", "계정 사용량은 운영자가 확인한 시점의 값이며 집계 지연이 있습니다. 위 수집 사용량을 더하지 마세요."));
+  root.replaceChildren(overview, opsElement("p", storage + period),
+    opsElement("p", `${report.utc_day} UTC · 수집 ${usage.runs}회 종료 기준 · 한국 오전 9시 초기화. 화면 조회와 관리 작업, 기록이 누락된 실행은 제외됩니다.`), detail);
+  const info = rank ? `목차 ${rank.mode === "public" ? "사용 중" : "점검 중"} · ${rank.groups_count}묶음 · 정비 대기 ${rank.waiting}` : "목차 기록 없음";
+  root.append(opsElement("h3", "최종 검사와 선별 대기"), opsElement("p", info));
+  const dc = report.dc.map(row => {
+    const hours = (Date.parse(report.as_of) - Date.parse(row.covered_at)) / 3600000;
+    return [sourceNames[row.source_key] || row.source_key, formatDate(row.covered_at),
+      Number.isFinite(hours) ? `${Math.max(0, Math.floor(hours))}시간 전` : "미확인",
+      bounded(row.title, 500), [row.body, row.selected, row.approved].map(value => bounded(value, 500)).join(" / ")];
+  });
+  root.append(opsTable(["출처", "최근 확인 글 시각", "경과", "제목", "본문 / 선정 / 발행"], dc),
+    opsElement("p", "최종 검사로 확인된 가장 최근 글의 시각입니다. 그 이전의 모든 구간이 완료됐다는 뜻은 아닙니다."));
+  const ai = new Map(report.ai.map(item => [item.source_key.replace(/^ai-practice-/, ""), item]));
+  const jobs = new Map(report.lanes.map(item => [item.lane, item]));
+  const data = [];
+  const problems = [];
+  for (const [lane, name] of Object.entries(laneNames)) {
+    const job = jobs.get(lane);
+    const events = new Map((job?.events || []).map(event => [event.source, event]));
+    const pipeline = events.get("pipeline");
+    const threshold = lane === "finalize" ? 8 : ["dc", "fm"].includes(lane) ? 0.75 : 2;
+    if (job && Date.parse(report.as_of) - Date.parse(job.at) > threshold * 3600000) problems.push(`${name} 기록 지연`);
+    if (lane === "ai") for (const [key, row] of ai) {
+      if (!events.has(key)) events.set(key, { source: key, status: row.last_status,
+        at: row.last_attempt_at, success_at: row.last_success_at });
+    }
+    if (!pipeline) data.push([name, "기록 대기", "—", "—", "—"]);
+    for (const [key, event] of events) {
+      const source = lane === "ai" ? ai.get(key) : null;
+      const title = key === "pipeline" ? name : `${name} · ${source?.name || sourceNames[key] || key}`;
+      const blocked = source?.retry_at && Date.parse(source.retry_at) > Date.parse(report.as_of);
+      const label = blocked ? `429 대기 · ${formatDate(source.retry_at)}까지` : healthNames[event.status] || "미확인";
+      if (blocked || ["failed", "failure", "partial", "critical", "blocked"].includes(event.status)) {
+        problems.push(`${title} ${label}`);
+      }
+      data.push([title, label, formatDate(event.at), formatDate(event.success_at || source?.last_success_at),
+        formatDate(event.problem_at)]);
+    }
+  }
+  const status = opsElement("details");
+  status.append(opsElement("summary", "출처별 마지막 실행과 성공 기록"),
+    opsTable(["수집 경로", "상태", "최근 기록", "마지막 성공", "최근 문제"], data),
+    opsElement("p", "실행 상태는 출처별로 다를 수 있습니다. 보류에는 요청 예산 소진과 재시도 대기도 포함됩니다."));
+  root.append(opsElement("h3", "수집 상태"),
+    opsElement("p", problems.length ? problems.join(" · ") : jobs.size < Object.keys(laneNames).length
+      ? "아직 실행 기록이 없는 경로가 있습니다." : "최근 기록에서 실패가 발견되지 않았습니다.", problems.length ? "ops-warning" : ""), status);
+  const pending = opsElement("details");
+  pending.append(opsElement("summary", `AI 실전 최근 후보 · 등록 전 ${number(registration.entries)}${registration.manifests > 100 ? "+" : ""}건`),
+    opsTable(["출처", "최근 미시도", "재시도·진행 중", "과거 진행 중"], report.ai.map(row =>
+      [row.name, bounded(row.recent, 50), bounded(row.recent_retries, 50), bounded(row.backfill_retries, 50)])),
+    opsElement("p", "최근 미시도는 지난 14일간 등록한 최신 경로의 후보입니다. 실행 시 현재 목록과 처리 가능 여부를 다시 확인합니다."));
+  root.append(pending);
+}
+
+async function loadOperations() {
+  if (!aiRules.active || elements.operationsRefresh.disabled) return;
+  const epoch = aiRules.epoch;
+  elements.operationsRefresh.disabled = true;
+  setStatus(elements.operationsStatus, "운영 현황을 불러오는 중입니다.");
+  try {
+    const report = await requestJson("/api/operations");
+    if (epoch !== aiRules.epoch || !aiRules.active) return;
+    renderOperations(report);
+    setStatus(elements.operationsStatus, `${formatDate(report.as_of)} 기준`);
+  } catch (error) {
+    if (epoch !== aiRules.epoch) return;
+    if (error instanceof ApiError && error.status === 401) {
+      showLogin("관리자 세션이 만료되었습니다. 다시 로그인해 주세요.");
+      return;
+    }
+    elements.operations.replaceChildren();
+    setStatus(elements.operationsStatus, "운영 현황을 불러오지 못했습니다.", "error");
+  } finally {
+    if (epoch === aiRules.epoch) elements.operationsRefresh.disabled = false;
   }
 }
 
@@ -284,14 +439,18 @@ function renderLinks(items) {
 }
 
 async function loadLinks() {
+  const epoch = aiRules.epoch;
+  if (!aiRules.active) return;
   elements.refreshButton.disabled = true;
   setStatus(elements.linksStatus, "목록을 불러오는 중입니다.");
   try {
     const payload = await requestJson("/api/auth/admin/links");
+    if (!aiRules.active || epoch !== aiRules.epoch) return;
     const items = Array.isArray(payload?.items) ? payload.items : [];
     renderLinks(items);
     setStatus(elements.linksStatus, `총 ${items.length}개의 링크가 있습니다.`);
   } catch (error) {
+    if (epoch !== aiRules.epoch) return;
     if (error instanceof ApiError && error.status === 401) {
       showLogin("관리자 세션이 만료되었습니다. 다시 로그인해 주세요.");
       return;
@@ -303,6 +462,7 @@ async function loadLinks() {
 }
 
 async function revokeLink(item, button) {
+  const epoch = aiRules.epoch;
   if (!window.confirm(`「${item.label}」 시크릿 링크를 폐기할까요?\n이미 인증된 세션도 다음 확인부터 사용할 수 없게 됩니다.`)) {
     return;
   }
@@ -313,9 +473,11 @@ async function revokeLink(item, button) {
       method: "POST",
       body: { id: item.id },
     });
+    if (epoch !== aiRules.epoch) return;
     renderLinks(Array.isArray(payload?.items) ? payload.items : []);
     setStatus(elements.linksStatus, "시크릿 링크를 폐기했습니다.", "success");
   } catch (error) {
+    if (epoch !== aiRules.epoch) return;
     if (error instanceof ApiError && error.status === 401) {
       showLogin("관리자 세션이 만료되었습니다. 다시 로그인해 주세요.");
       return;
@@ -341,7 +503,7 @@ elements.loginForm.addEventListener("submit", async (event) => {
       throw new Error("관리자 세션을 확인하지 못했습니다.");
     }
     showManagement();
-    await Promise.allSettled([loadLinks(), loadAiRules(true)]);
+    await Promise.allSettled([loadLinks(), loadAiRules(true), loadOperations()]);
   } catch (error) {
     showLogin(error.message);
     elements.password.focus();
@@ -352,6 +514,7 @@ elements.loginForm.addEventListener("submit", async (event) => {
 
 elements.createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const epoch = aiRules.epoch;
   const submitButton = elements.createForm.querySelector("button[type='submit']");
   submitButton.disabled = true;
   elements.secretResult.hidden = true;
@@ -364,14 +527,17 @@ elements.createForm.addEventListener("submit", async (event) => {
         expires_in_days: Number(elements.linkExpiry.value),
       },
     });
+    if (epoch !== aiRules.epoch) return;
     elements.secretUrl.value = String(payload?.secret_url || "");
     elements.secretResult.hidden = false;
     elements.linkLabel.value = "";
     setStatus(elements.createStatus, "시크릿 링크를 생성했습니다. 아래 주소를 지금 저장하세요.", "success");
     await loadLinks();
+    if (epoch !== aiRules.epoch) return;
     elements.secretUrl.focus();
     elements.secretUrl.select();
   } catch (error) {
+    if (epoch !== aiRules.epoch) return;
     if (error instanceof ApiError && error.status === 401) {
       showLogin("관리자 세션이 만료되었습니다. 다시 로그인해 주세요.");
       return;
@@ -402,6 +568,7 @@ elements.aiContent.addEventListener("input", () => { aiRules.editVersion++; upda
 elements.aiForm.addEventListener("submit", event => { event.preventDefault(); void saveAiRules(); });
 elements.aiReload.addEventListener("click", () => void loadAiRules(true));
 elements.aiRefresh.addEventListener("click", () => void loadAiRules(false));
+elements.operationsRefresh.addEventListener("click", () => void loadOperations());
 
 elements.logoutButton.addEventListener("click", async () => {
   elements.logoutButton.disabled = true;
@@ -421,7 +588,7 @@ async function initialize() {
     const session = await requestJson("/api/auth/session");
     if (session?.state === "admin") {
       showManagement();
-      await Promise.allSettled([loadLinks(), loadAiRules(true)]);
+      await Promise.allSettled([loadLinks(), loadAiRules(true), loadOperations()]);
       return;
     }
     showLogin();

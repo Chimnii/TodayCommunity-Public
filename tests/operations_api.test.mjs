@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+
+const read = path => readFile(new URL("../" + path, import.meta.url), "utf8");
+const dataUrl = source => "data:text/javascript;base64," + Buffer.from(source).toString("base64");
+const authUrl = dataUrl(await read("functions/api/_auth.js"));
+const auth = await import(authUrl);
+const { onRequest } = await import(dataUrl((await read("functions/api/operations.js")).replace("./_auth.js", authUrl)));
+const schema = await read("cloudflare/schema.sql");
+const env = { TC_AUTH_SESSION_SECRET: auth.encodeBase64Url(new Uint8Array(32).fill(9)) };
+const admin = "__Host-tc_admin=" + await auth.createSessionToken(env, auth.AUTH_STATE_ADMIN);
+const link = "__Host-tc_authenticated=" + await auth.createSessionToken(env, auth.AUTH_STATE_AUTHENTICATED, 1);
+
+function database(t) {
+  const sqlite = new DatabaseSync(":memory:");
+  t.after(() => sqlite.close());
+  sqlite.exec(schema);
+  sqlite.exec(`INSERT INTO auth_secret_links(label,token_hash,created_at) VALUES('private','${"b".repeat(64)}','2026-01-01');
+    INSERT OR IGNORE INTO sources(source_key,site_name,board_name,board_url)
+       VALUES('dcinside-singularity','dc','특갤','example.test');
+    INSERT INTO coverage_intervals VALUES('dcinside-singularity',1,20,'','2026-11-02T01:00:00Z','','','');
+    INSERT INTO dc_curation_queue VALUES('dcinside-singularity','20','title','PRIVATE','2026-11-02',0);
+    INSERT INTO dc_curation_queue VALUES('dcinside-singularity','17','excluded','PRIVATE','2026-10-25',0);
+    INSERT INTO operations_lanes VALUES ('dc','2026-12-07T02:00:00Z',
+     '{"dcinside-singularity":{"status":"failure","error":"PRIVATE","at":"2026-12-07T02:00:00Z","success_at":"2026-12-07T01:00:00Z"}}');`);
+  const db = { sqlite, reads: [], prepare(sql) {
+    return { sql, values: [], bind(...values) { this.values = values; return this; },
+      async all() {
+        db.reads.push(sql);
+        return { results: sqlite.prepare(sql).all(...this.values), meta: { size_after: 320000000 } };
+      } };
+  }, async batch(statements) { return Promise.all(statements.map(s => s.all())); } };
+  return db;
+}
+
+function get(DB, cookie = admin, method = "GET") {
+  const request = new Request("https://todaycommunity.example/api/operations", { method, headers: { Cookie: cookie } });
+  return onRequest({ request, env: { ...env, DB } });
+}
+
+test("operations rejects guest, credential-link, stale admin and writes before reading metrics", async t => {
+  const db = database(t);
+  const expired = "__Host-tc_admin=" + await auth.createSessionToken(env, auth.AUTH_STATE_ADMIN, null, Date.now() - 7 * 86400000);
+  for (const cookie of ["", link, expired, admin + "bad"]) {
+    const response = await get(db, cookie);
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(response.headers.get("Vary"), "Cookie");
+    assert.equal(response.headers.get("X-Robots-Tag"), "noindex, nofollow");
+    assert.doesNotMatch(await response.text(), /PRIVATE|rows_read/u);
+  }
+  assert.equal((await get(db, admin, "POST")).status, 405);
+  assert.equal((await get(db, admin, "OPTIONS")).status, 405);
+  assert.ok(db.reads.every(sql => sql.includes("auth_secret_links")));
+});
+
+test("admin snapshot reads bounded active ranges, separates UTC usage and preserves unsuccessful coverage", async t => {
+  const db = database(t);
+  const now = Date.now();
+  const stamp = new Date(now).toISOString();
+  const day = stamp.slice(0, 10);
+  const hour = Math.floor(now / 3600000);
+  db.sqlite.prepare("INSERT INTO operations_hourly VALUES (?,?,?,?,?,?,?)").run(hour % 192, hour, 320000000, 77, 20, 2, stamp);
+  db.sqlite.prepare("INSERT INTO operations_hourly VALUES (?,?,?,?,?,?,?)").run((hour - 24) % 192, hour - 24, 318000000, 87, 90, 1, new Date(now - 86400000).toISOString());
+  db.sqlite.prepare("INSERT INTO operations_account VALUES(0,?,?,?,?)").run(day, 233, 106, stamp);
+  const q = db.sqlite.prepare(`INSERT INTO ai_practice_queue
+    (item_id,source_key,canonical_url,descriptor_json,discovered_at,updated_at)
+    VALUES(?,'ai-practice-hermes',?,'{}',?,?)`);
+  for (let i = 0; i < 90; i++) q.run("id" + i, "private" + i, stamp, stamp);
+  db.sqlite.exec(`INSERT INTO ai_practice_discovery_manifests VALUES
+     ('legacy','ai-practice-hermes','recent','PRIVATE',38,1,'pending','','',NULL,''),
+     ('live:abc','ai-practice-hermes','recent','PRIVATE',14,2,'pending','','',NULL,'');`);
+  const response = await get(db);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  const body = await response.json();
+  assert.deepEqual(body.usage, { rows_read: 77, rows_written: 20, runs: 2 });
+  assert.equal(body.account[0].rows_read, 233);
+  assert.equal(body.size_bytes, 320000000);
+  assert.ok(Math.abs(body.trend.bytes_per_day - 2000000) < 1000);
+  assert.equal(body.lanes[0].events[0].status, "failure");
+  assert.ok(body.lanes[0].events[0].success_at.startsWith("2026-12-07T01:00:00"));
+  assert.equal(body.dc[0].title, 1);
+  assert.equal(body.dc[0].covered_at, "2026-11-02T01:00:00Z");
+  assert.equal(body.ai.find(row => row.source_key === "ai-practice-hermes").recent, 51);
+  assert.equal(body.registration.entries, 12);
+  assert.doesNotMatch(JSON.stringify(body), /PRIVATE|token_hash|canonical_url|secret_url|descriptor_json/u);
+  assert.ok(db.reads.every(sql => !/\b(?:posts|ai_practice_candidates|crawl_runs)\b/iu.test(sql)));
+});
+
+test("operations responds generically when a query fails", async t => {
+  const db = database(t);
+  db.batch = () => { throw new Error("PRIVATE failure"); };
+  const response = await get(db);
+  assert.equal(response.status, 500);
+  assert.doesNotMatch(await response.text(), /PRIVATE/u);
+});

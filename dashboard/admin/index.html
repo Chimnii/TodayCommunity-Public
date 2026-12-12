@@ -38,7 +38,7 @@
         <div class="management-heading">
           <div>
             <h1 id="management-title">관리자 설정</h1>
-            <p>링크 소지자는 authenticated 권한만 가지며 이 관리 화면에는 접근할 수 없습니다.</p>
+            <p>시크릿 링크로는 이 관리 화면에 접근할 수 없습니다.</p>
           </div>
           <div class="management-actions">
             <a class="button button-secondary" href="/">돌아가기</a>
@@ -46,10 +46,18 @@
           </div>
         </div>
 
+        <section class="panel operations-panel" aria-labelledby="operations-title">
+          <div class="links-heading">
+            <h2 id="operations-title">운영 현황</h2>
+            <button class="button button-secondary" id="operations-refresh" type="button">현황 새로고침</button>
+          </div>
+          <p class="status" id="operations-status" role="status" aria-live="polite"></p>
+          <div id="operations-report"></div>
+        </section>
+
         <section class="panel ai-rules-panel" aria-labelledby="ai-rules-title">
           <div class="links-heading">
             <h2 id="ai-rules-title">AI 실전 선정기준</h2>
-            <button class="button button-secondary" id="ai-status-refresh" type="button">적용 상태 새로고침</button>
           </div>
           <p id="ai-rules-help">처음 저장된 기본 선정기준을 아래에서 전문으로 편집합니다. 저장한 전문이 다음 수집부터 적용됩니다. 원문 사실성·번역·출처 접근·중복 처리 규칙은 이 편집으로 완화되지 않습니다.</p>
           <form id="ai-rules-form">
@@ -66,9 +74,12 @@
           <p class="help-text">저장본 불러오기는 편집 중인 내용을 서버의 저장본으로 바꿉니다. 변경한 기준은 신규·미완료 후보부터 적용합니다. 기존 글은 전체 재평가하거나 다시 작성하지 않으며 숨김·삭제 상태도 유지합니다.</p>
           <p class="status" id="ai-rules-status" role="status" aria-live="polite"></p>
           <dl class="ai-policy-meta" id="ai-policy-meta"></dl>
-          <h3>후보 처리·탐색 상태</h3>
+          <div class="links-heading">
+            <h3>후보 처리·탐색 상태</h3>
+            <button class="button button-secondary" id="ai-status-refresh" type="button">전체 후보 집계</button>
+          </div>
           <p id="ai-application-summary">관리자 인증 후 상태를 불러옵니다.</p>
-          <p class="help-text">발견 기록은 보존한 뒤 후보로 순차 등록합니다. 등록 전 발견 항목에는 같은 글이 중복될 수 있으므로 등록된 후보 수와 합산하지 않습니다. 처리 대기는 신규·미완료 후보이며, 완료된 기존 글은 포함하지 않습니다. 실패·재시도는 처리 대기에 포함되고, 검토 수치는 보존된 기존 판정에도 포함될 수 있습니다. 탐색 완료는 기록된 범위에만 해당하며, 아직 발견하지 못한 글까지 모두 처리했다는 뜻은 아닙니다.</p>
+          <p class="help-text">전체 집계는 과거 기록까지 읽습니다. 등록 전 발견 항목은 중복을 포함하므로 후보 수에 더하지 않습니다. 과거 탐색과 이전 발견 목록 등록은 일시 중지했습니다. 최근 목록에 다시 나온 미완료 글과 진행 중인 재시도는 따로 처리합니다. 검토 수치는 보존된 판정과 겹칠 수 있습니다.</p>
           <div class="ai-source-list" id="ai-source-list"></div>
         </section>
 

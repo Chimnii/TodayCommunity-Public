@@ -99,6 +99,20 @@ const saveBody = (event = "test-save-event-0001", content = privateText, base_re
 const current = db => db.sqlite.prepare("SELECT * FROM ai_practice_policy_state WHERE id=1").get();
 const count = (db, table) => db.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
 
+test("editor reads and saves the policy without scanning old queues unless explicitly requested", async t => {
+  const db = database(t);
+  const headers = { "X-TodayCommunity-Document": "1" };
+  assert.equal((await request(db, { identity: "link", headers })).status, 401);
+  for (const method of ["GET", "POST"]) {
+    db.queries.length = 0;
+    const result = await (await request(db, { method, headers, body: saveBody() })).json();
+    assert.ok(result.document);
+    assert.equal(result.application, undefined);
+    assert.ok(db.queries.every(sql => !/ai_practice_(?:queue|candidates|discovery|source_state)/u.test(sql)));
+  }
+  assert.equal((await (await request(db)).json()).application.preserved_count, 3);
+});
+
 test("criteria returns only the current document fields to valid secret-link and admin sessions", async t => {
   const db = database(t);
   const saved = await (await request(db, { method: "POST", body: saveBody() })).json();
@@ -382,6 +396,7 @@ test("unregistered discovery manifests are reported separately and may contain d
   const application = (await (await request(db)).json()).application;
   assert.equal(application.total_count, 3, "only distinct registered URLs count as queue candidates");
   assert.equal(application.manifest_pending_count, 702);
+  assert.equal(application.paused_count, 702);
   assert.equal(application.sources.find(row => row.source_key === "ai-practice-hermes").manifest_pending_count, 700);
   assert.equal(application.sources.find(row => row.source_key === "ai-practice-pal").manifest_pending_count, 2);
   assert.equal(application.pending_count, 0, "unregistered manifest entries do not inflate the queue backlog");
