@@ -460,6 +460,15 @@ test("API expiry is absolute, preserved on cache hits, and absent freshness is n
   }
 });
 
+test("new game briefs use escaped text and no extra fetches on game and mixed pages", async () => {
+  for (const path of ["/game-news", "/all"]) {
+    const { html } = await page(path);
+    assert.equal((html.match(/class="ai-summary-toggle"/g) || []).length, 1);
+    assert.match(html, /class="ai-summary-text">소개에 따르면 업무를 자동화했다\. &lt;img/);
+    assert.doesNotMatch(html, /class="ai-summary-metadata"|<img src=x/);
+  }
+});
+
 test("AI practices expose escaped summaries and distinguish an unknown publication date", async () => {
   const { response, html } = await page("/ai-practice");
   assert.equal(response.status, 200);

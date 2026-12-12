@@ -1829,7 +1829,8 @@ function renderPosts(posts) {
     );
     const sourceCell = createSourceCell(post);
     const subjectCell = createSubjectCell(post);
-    const summaryId = isAiPracticePost(post) ? `ai-summary-${++summaryIndex}` : "";
+    const hasSummary = isAiPracticePost(post) || (isGameNewsPost(post) && String(post.summary || "").trim());
+    const summaryId = hasSummary ? `ai-summary-${++summaryIndex}` : "";
     const titleCell = createTitleCell(post, summaryId);
     const upvotesCell = createCell(
       isMixedArchive() && isArticlePost(post)
@@ -2624,7 +2625,7 @@ function createAiPracticeSummary(post, summaryId) {
   cell.append(summary);
   const fields = document.createElement("dl");
   fields.className = "ai-summary-metadata";
-  if (post.original_title) {
+  if (isAiPracticePost(post) && post.original_title) {
     const term = document.createElement("dt");
     const description = document.createElement("dd");
     term.textContent = post.evidence_level === "introduction" ? "소개 원제" : "원제";

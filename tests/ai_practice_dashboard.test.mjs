@@ -227,6 +227,24 @@ test("AI summaries survive mixed and favorites rendering while community comment
   assert.equal(cell.children.length, 1);
 });
 
+test("game articles expose only available public summaries without AI source metadata", () => {
+  const h = harness();
+  const game = { ...sample, archive_key: "game-news", summary: "한국어 지원 일정 <img src=x>", original_title: "NOT A GAME FIELD" };
+  for (const target of ["game-news", "all", "favorites"]) {
+    h.state.target = target;
+    h.renderPosts([game, { ...game, summary: null }]);
+    assert.equal(h.elements.posts.children.length, 3);
+    const [row, panel, old] = h.elements.posts.children;
+    const titleCell = element => element.children.find(child => child.className.includes("cell-title"));
+    assert.equal(titleCell(row).children.length, 2);
+    assert.equal(titleCell(old).children.length, 1);
+    assert.equal(panel.children[0].children[0].textContent, game.summary);
+    assert.equal(panel.children[0].children[0].children.length, 0);
+    assert.doesNotMatch(textOf(panel), /NOT A GAME FIELD/);
+    assert.equal(panel.hidden, true);
+  }
+});
+
 test("URL restoration keeps the AI target, query, subject and sequential page state", () => {
   const h = harness();
   h.window.location.href = "https://todaycommunity.chiment.kr/ai-practice?q=weekly&subject="

@@ -1002,7 +1002,7 @@ body[data-auth-state="authenticated"] .cell-favorite {
   white-space: nowrap;
 }
 
-/* AI summaries expand below the unchanged compact post row. */
+/* Article summaries expand below the compact post row. */
 .cell-title-with-summary {
   display: flex;
   align-items: center;
@@ -2337,6 +2337,30 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
 }
 
 @media (max-width: 520px) {
+  /* There is no date cell on narrow screens. Stack topic and source so
+     neither the hidden date nor guest feedback can reserve a blank track. */
+  body[data-archive-key="game-news"][data-content-kind="article"] .board-row {
+    grid-template-columns: 54px minmax(0, 1fr) 48px var(--favorite-column,);
+    grid-template-rows: 1fr 1fr;
+  }
+  body[data-archive-key="game-news"][data-content-kind="article"][data-auth-state="guest"] .board-row {
+    grid-template-columns: 54px minmax(0, 1fr);
+  }
+  body[data-archive-key="game-news"] .cell-subject,
+  body[data-archive-key="game-news"] .cell-source {
+    grid-column: 1;
+    line-height: 1.2;
+  }
+  body[data-archive-key="game-news"] .cell-subject { grid-row: 1; align-self: end; }
+  body[data-archive-key="game-news"] .cell-source {
+    grid-row: 2;
+    align-self: start;
+    border-left: 0;
+  }
+  body[data-archive-key="game-news"] .cell-title,
+  body[data-archive-key="game-news"] .cell-feedback,
+  body[data-archive-key="game-news"] .cell-favorite { grid-row: 1 / span 2; }
+  body[data-archive-key="game-news"] .cell-title-with-summary { gap: var(--space-1); }
   .post-row .cell-title .post-title-content { min-height: 38px; vertical-align: middle; }
   .post-row .post-title-content:focus-visible { outline-offset: -2px; }
   .post-row .post-title-text {
