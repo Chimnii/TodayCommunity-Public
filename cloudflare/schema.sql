@@ -109,9 +109,6 @@ CREATE TABLE IF NOT EXISTS posts (
 CREATE INDEX IF NOT EXISTS idx_sources_archive
   ON sources (archive_key, source_key);
 
-CREATE INDEX IF NOT EXISTS idx_posts_source_created_at
-  ON posts (source_key, created_at DESC);
-
 -- Page-sized archive reads need both the visibility predicate and the complete
 -- keyset order in the index. Multi-archive feeds merge the same per-archive
 -- seeks. Only the rank directory rebuild requires a global date index.

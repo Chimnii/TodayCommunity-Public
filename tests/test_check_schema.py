@@ -1419,6 +1419,41 @@ class SchemaPreflightTests(unittest.TestCase):
                         self.assertNotIn("TEMP B-TREE", details)
                         self.assertNotIn("SCAN posts", details)
 
+    def test_source_clock_retirement_preserves_identity_order_and_feed_plans(self):
+        client = SqliteClient()
+        columns = {row["name"] for row in client.query("PRAGMA index_list(posts)")}
+        self.assertNotIn("idx_posts_source_created_at", columns)
+        client.query("CREATE INDEX idx_posts_source_created_at ON posts(source_key,created_at DESC)")
+        migration = (Path(__file__).resolve().parents[1] /
+                     "cloudflare/migrations/035_archive_source_clock.sql").read_text(encoding="utf-8")
+        key = "dcinside-singularity"
+        client.query("""INSERT OR IGNORE INTO sources(source_key,archive_key,site_name,board_name,board_url)
+                        VALUES(?,?,'dc','test','https://example.test')""", [key, key])
+        for n, status in enumerate(["active", "hidden", "active", "active"], 1):
+            client.query("""INSERT INTO posts(source_key,archive_key,external_post_id,post_url,title,created_at,
+                            created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by,status)
+                            VALUES(?,?,?,'test','test',?,'','','','','test',?)""",
+                         [key, key, str(n), "2026-12-13" if n >= 3 else "2026-12-12", status])
+        for attempt in range(3):
+            if attempt:
+                client.connection.executescript(migration)
+            self.assertTrue(inspect_schema(client)["valid"])
+            for condition, ids in [("", [3, 4, 1, 2]), ("AND status='active'", [3, 4, 1])]:
+                rows = client.query(f"""SELECT id FROM posts WHERE source_key=? {condition}
+                                       ORDER BY created_at DESC,id ASC LIMIT ?""", [key, 30])
+                self.assertEqual([row["id"] for row in rows], ids)
+            for clause, args, expected in [
+                ("source_key=? AND external_post_id=?", [key, "3"], "source_key=? AND external_post_id=?"),
+                ("status='active' AND archive_key=? ORDER BY created_at DESC,id DESC LIMIT 31",
+                 [key], "idx_posts_archive_created_at"),
+                ("status='active' ORDER BY created_at DESC,id DESC LIMIT 31", [], "idx_posts_active_created"),
+            ]:
+                plan = client.query(f"EXPLAIN QUERY PLAN SELECT id FROM posts WHERE {clause} /* {attempt} */", args)
+                detail = " ".join(row["detail"] for row in plan)
+                self.assertIn(expected, detail)
+                self.assertNotIn("TEMP B-TREE", detail)
+        self.assertNotIn("idx_posts_source_created_at", {row["name"] for row in client.query("PRAGMA index_list(posts)")})
+
     def test_missing_active_keyset_index_fails_preflight(self) -> None:
         definition = """CREATE INDEX IF NOT EXISTS idx_posts_active_created
   ON posts (created_at DESC, id DESC)
