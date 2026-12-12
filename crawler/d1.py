@@ -767,10 +767,15 @@ def publish_d1_stop_output(exc: Exception) -> None:
 
 
 def _read_account_daily_usage(account_id: str, token: str, utc_day: str) -> dict:
+    # The same day's grouped and ungrouped rollups may advance at different
+    # times. Use the larger counter per metric without adding overlapping views.
     query = """query($accountTag:string!,$date:Date!){viewer{
       accounts(filter:{accountTag:$accountTag}){
         d1AnalyticsAdaptiveGroups(limit:1,filter:{date_geq:$date,date_leq:$date}){
           sum{rowsRead rowsWritten}
+        }
+        hourly:d1AnalyticsAdaptiveGroups(limit:25,filter:{date_geq:$date,date_leq:$date}){
+          dimensions{datetimeHour} sum{rowsRead rowsWritten}
         }
       }
     }}"""
@@ -790,12 +795,25 @@ def _read_account_daily_usage(account_id: str, token: str, utc_day: str) -> dict
     if len(accounts) != 1:
         raise RuntimeError("D1 account analytics returned an invalid account count")
     groups = accounts[0]["d1AnalyticsAdaptiveGroups"]
-    if len(groups) > 1:
+    hours = accounts[0].get("hourly")
+    if (not isinstance(groups, list) or len(groups) > 1
+            or not isinstance(hours, list) or len(hours) > 24):
         raise RuntimeError("D1 account analytics returned an invalid aggregate")
-    sums = groups[0]["sum"] if groups else {"rowsRead": 0, "rowsWritten": 0}
-    reads, writes = _usage_metric(sums.get("rowsRead")), _usage_metric(sums.get("rowsWritten"))
-    if reads is None or writes is None:
-        raise RuntimeError("D1 account analytics returned incomplete row metrics")
+    seen = set()
+    for row in hours:
+        hour = (row.get("dimensions") or {}).get("datetimeHour")
+        if (not isinstance(hour, str) or not hour.startswith(utc_day + "T")
+                or not re.fullmatch(r"(?:[01]\d|2[0-3]):00:00Z", hour[11:]) or hour in seen):
+            raise RuntimeError("D1 account analytics returned an invalid hour")
+        seen.add(hour)
+
+    def total(entries, metric):
+        values = [_usage_metric((row.get("sum") or {}).get(metric)) for row in entries]
+        if None in values:
+            raise RuntimeError("D1 account analytics returned incomplete row metrics")
+        return sum(values)
+
+    reads, writes = (max(total(groups, key), total(hours, key)) for key in ("rowsRead", "rowsWritten"))
     return {"utc_day": utc_day, "rows_read": reads, "rows_written": writes}
 
 

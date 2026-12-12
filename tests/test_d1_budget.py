@@ -297,7 +297,7 @@ class D1DailyGateTests(unittest.TestCase):
         self.assertIsNone(client.budget_status()["account_usage"])
 
     def test_analytics_sums_account_without_database_filter_and_checks_meta(self):
-        payload = {"data": {"viewer": {"accounts": [{"d1AnalyticsAdaptiveGroups": [
+        payload = {"data": {"viewer": {"accounts": [{"hourly": [], "d1AnalyticsAdaptiveGroups": [
             {"sum": {"rowsRead": 100, "rowsWritten": 5}}]}]}}}
         with patch("crawler.d1.request.urlopen", return_value=FakeResponse(payload)) as send:
             result = _read_account_daily_usage("account", "secret-token", "2026-09-05")
@@ -308,6 +308,21 @@ class D1DailyGateTests(unittest.TestCase):
         with patch("crawler.d1.request.urlopen", return_value=FakeResponse(payload)):
             with self.assertRaisesRegex(RuntimeError, "incomplete"):
                 _read_account_daily_usage("account", "token", "2026-09-05")
+
+
+    def test_fresher_hourly_rollup_does_not_double_count_or_trust_foreign_hours(self):
+        hours = [{"dimensions": {"datetimeHour": f"2026-09-05T{hour}:00:00Z"},
+                  "sum": {"rowsRead": 150, "rowsWritten": 5}} for hour in ("03", "19")]
+        payload = {"data": {"viewer": {"accounts": [{"hourly": hours, "d1AnalyticsAdaptiveGroups": [
+            {"sum": {"rowsRead": 200, "rowsWritten": 12}}]}]}}}
+        with patch("crawler.d1.request.urlopen", return_value=FakeResponse(payload)):
+            usage = _read_account_daily_usage("account", "token", "2026-09-05")
+        self.assertEqual(usage, {"utc_day": "2026-09-05", "rows_read": 300, "rows_written": 12})
+        for value in ("2026-09-05T03:00:00Z", "2026-09-06T02:00:00Z", None, "2026-09-05T25:00:00Z"):
+            hours[1]["dimensions"]["datetimeHour"] = value
+            with patch("crawler.d1.request.urlopen", return_value=FakeResponse(payload)):
+                with self.assertRaisesRegex(RuntimeError, "invalid hour"):
+                    _read_account_daily_usage("account", "token", "2026-09-05")
 
 
 class PipelineBudgetTests(unittest.TestCase):

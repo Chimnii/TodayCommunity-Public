@@ -124,6 +124,11 @@ class OperationsTest(unittest.TestCase):
                 day = START.date() + timedelta(days=offset)
                 read.return_value = {'utc_day': day.isoformat(), 'rows_written': 100, 'rows_read': offset}
                 record_account(self.client, 'private', day)
+            day = START.date() + timedelta(days=8)
+            read.return_value = {'utc_day': day.isoformat(), 'rows_written': 75, 'rows_read': 24}
+            record_account(self.client, 'private', day)
+            self.assertEqual(self.db.execute('SELECT rows_read,rows_written FROM operations_account '
+                'WHERE utc_day=?', (day.isoformat(),)).fetchone(), (8, 100))
         self.assertEqual(self.db.execute('SELECT count(*), min(rows_read),max(rows_read) '
                                          'FROM operations_account').fetchone(), (8, 1, 8))
         self.assertEqual(self.db.execute('SELECT count(*) FROM operations_hourly').fetchone(), (0,))

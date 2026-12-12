@@ -31,7 +31,8 @@ _ACCOUNT = """
 INSERT INTO operations_account(slot,utc_day,rows_read,rows_written,sampled_at) VALUES (?,?,?,?,?)
 ON CONFLICT(slot) DO UPDATE SET utc_day=excluded.utc_day, rows_read=excluded.rows_read,
  rows_written=excluded.rows_written, sampled_at=excluded.sampled_at
-WHERE utc_day<excluded.utc_day OR (utc_day=excluded.utc_day AND sampled_at<=excluded.sampled_at)"""
+WHERE utc_day<excluded.utc_day OR (utc_day=excluded.utc_day AND sampled_at<=excluded.sampled_at
+  AND rows_read<=excluded.rows_read AND rows_written<=excluded.rows_written)"""
 
 _SOURCES = {
     'dc': {'dcinside-singularity', 'dcinside-ai-utilize', 'dcinside-zeus-pride'},
