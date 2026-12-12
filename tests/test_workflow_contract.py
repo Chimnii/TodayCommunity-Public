@@ -244,13 +244,17 @@ class CrawlWorkflowContractTests(unittest.TestCase):
 
         package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
         lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
-        self.assertEqual(package["engines"]["node"], ">=22.0.0")
+        self.assertEqual(package["engines"]["node"], ">=22.19.0")
         self.assertEqual(package["scripts"]["test"], 'node --test "tests/*.test.mjs"')
         self.assertIn("wrangler pages functions build", package["scripts"]["verify:pages"])
         self.assertIn("wrangler deploy --dry-run", package["scripts"]["verify:scheduler"])
-        self.assertEqual(package["devDependencies"]["wrangler"], "4.124.0")
-        self.assertEqual(lock["packages"][""]["engines"]["node"], ">=22.0.0")
-        self.assertEqual(lock["packages"][""]["devDependencies"]["wrangler"], "4.124.0")
+        self.assertEqual(package["devDependencies"]["wrangler"], "4.173.1")
+        self.assertEqual(lock["packages"][""]["engines"], package["engines"])
+        self.assertEqual(lock["packages"][""]["devDependencies"], package["devDependencies"])
+        wrangler = lock["packages"]["node_modules/wrangler"]
+        self.assertEqual(wrangler["version"], package["devDependencies"]["wrangler"])
+        self.assertEqual(wrangler["engines"]["node"], package["engines"]["node"])
+        self.assertTrue(wrangler["integrity"].startswith("sha512-"))
 
     def test_hot_dispatch_and_budget_contract(self) -> None:
         self.assertIn("workflow_dispatch:", self.hot)

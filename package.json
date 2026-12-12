@@ -5,7 +5,7 @@
   "description": "Locked deployment tooling for the TodayCommunity public mirror",
   "license": "UNLICENSED",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "test": "node --test \"tests/*.test.mjs\"",
@@ -15,6 +15,6 @@
   },
   "devDependencies": {
     "es-module-lexer": "2.3.2",
-    "wrangler": "4.124.0"
+    "wrangler": "4.173.1"
   }
 }
