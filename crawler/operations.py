@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from crawler.collection_health import AI_SOURCES, result_health
+from crawler.collection_health import AI_SOURCES, NORMAL_BUDGET_ERRORS, content_hold, result_health
 from crawler.d1 import D1Client, _read_account_daily_usage
 
 # One row per UTC hour across *all* clients. Concurrent collectors increment
@@ -53,6 +53,54 @@ _SOURCES = {
 }
 
 
+def _ai_intake(result, source):
+    """Keep separate counts for listings, individual bodies and editorial decisions."""
+    listing = {'ok': 'success', 'empty': 'success', 'partial': 'partial', 'failed': 'failure',
+               'deferred': 'deferred'}.get(source.get('discovery_status'))
+    listed = source.get('items')
+    if not listing or type(listed) is not int or not 0 <= listed <= 100_000:
+        return None
+    pages = source.get('pages', [])
+    if listing == 'success':
+        if not any(p.get('status') in {'ok', 'empty'} and not p.get('scope', {}).get('aggregate_view')
+                   for p in pages):
+            listing = 'deferred'
+        elif any(p.get('status') not in {'ok', 'empty'} or p.get('scope', {}).get('failures') for p in pages):
+            listing = 'partial'
+    name = source['source']
+    counts = dict(listing=listing, listed=listed, bodies=0, incomplete=0, held=0,
+                  decisions=0, included=0)
+    for fetch in result['discovery'].get('fetches', []):
+        if fetch.get('source') != name:
+            continue
+        status = fetch.get('status')
+        if status in {'ok', 'cached'}:
+            counts['bodies'] += 1
+        elif status in {'budget', 'deferred_budget', 'deferred_rate_limit'} or content_hold(fetch) or (
+                status == 'partial' and fetch.get('error') in NORMAL_BUDGET_ERRORS):
+            counts['held'] += 1
+        else:
+            counts['incomplete'] += 1
+    for item in result.get('items', []):
+        if item.get('source') == name and item.get('decision') in {'include', 'exclude', 'review'}:
+            counts['decisions'] += 1
+            counts['included'] += int(item['decision'] == 'include')
+    return counts
+
+
+def _game_intake(result):
+    if result.get('status') != 'completed' or type(result.get('decision_count')) is not int:
+        return None
+    counts = {name: result.get(key, 0) for name, key in {
+        'decisions': 'decision_count', 'included': 'included_count', 'review': 'review_count',
+        'duplicates': 'duplicate_count', 'variants': 'display_variant_count',
+        'evaluated_before': 'already_evaluated_count',
+    }.items()}
+    if all(type(n) is int and 0 <= n <= 10_000 for n in counts.values()):
+        return counts
+    return None
+
+
 def _state(result, lane, timestamp):
     group = 'dc' if lane == 'finalize' else lane
     if group == 'curation':
@@ -67,6 +115,8 @@ def _state(result, lane, timestamp):
     # source runs on its own six-hour clock (or waits for Retry-After).
     idle = {row.get('source') for row in (result.get('discovery') or {}).get('sources', [])
             if row.get('status') == 'not_due' and not row.get('pages')}
+    attempts = {row.get('source'): row for row in (result.get('discovery') or {}).get('sources', [])
+                if row.get('source') in AI_SOURCES} if lane == 'ai' else {}
     phases = {row.get('target'): row for row in result.get('results', [])} if lane == 'finalize' else {}
     state = {}
     for name, value in health.items():
@@ -76,6 +126,15 @@ def _state(result, lane, timestamp):
         if lane == 'ai' and key in idle and value == 'deferred':
             continue
         item = {'status': value, 'at': timestamp}
+        if key in attempts:
+            source = attempts[key]
+            item['intake'] = intake = _ai_intake(result, source)
+            if intake and intake['listing'] == 'success':
+                item['listing_success_at'] = timestamp
+            if value == 'failure' and source.get('status') == 'partial':
+                value = item['status'] = 'partial'
+        if lane == 'game' and key == 'pipeline':
+            item['intake'] = _game_intake(result)
         if key in phases:
             row = phases[key]
             tracked = [p for p in row.get('phases', []) if p.get('run_type') == 'finalize_recent']

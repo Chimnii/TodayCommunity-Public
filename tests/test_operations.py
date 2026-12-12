@@ -104,6 +104,53 @@ class OperationsTest(unittest.TestCase):
             self.assertNotIn('private', stream.getvalue())
             self.assertEqual(save.call_args.args[0][0][1][2:5], [65536, 12, 3])
 
+    def test_ai_listing_can_succeed_while_one_body_fails_and_another_is_deferred(self):
+        source = {'source': 'gpters', 'status': 'partial', 'items': 20, 'discovery_status': 'ok',
+                  'pages': [{'status': 'ok'}]}
+        payload = {'status': 'partial', 'discovery': {'sources': [source], 'fetches': [
+            {'source': 'gpters', 'status': status, 'error': 'private'}
+            for status in ['ok', 'failed', 'deferred_rate_limit', 'cached']]},
+            'items': [{'source': 'gpters', 'decision': 'include', 'title': 'private'},
+                      {'source': 'gpters', 'decision': 'review'}, {'source': 'hermes', 'decision': 'include'}]}
+        self.add(0, 'ai', payload)
+        entry = self.state('ai')['gpters']
+        self.assertEqual(entry['status'], 'partial')
+        self.assertNotIn('success_at', entry)
+        self.assertNotIn('private', str(entry))
+        self.assertEqual(entry['intake'], dict(listing='success', listed=20, bodies=2, incomplete=1,
+                                               held=1, decisions=2, included=1))
+        source.update(status='failed', discovery_status='failed', pages=[{'status': 'failed'}], items=0)
+        self.add(5, 'ai', {'status': 'partial', 'discovery': {'sources': [source]}})
+        latest = self.state('ai')['gpters']
+        self.assertEqual(latest['listing_success_at'], entry['at'])
+        self.assertEqual(latest['intake']['listing'], 'failure')
+        self.assertEqual(latest['intake']['included'], 0)
+        self.add(8, 'ai', {'status': 'success', 'discovery': {'sources': [
+            {'source': 'gpters', 'status': 'not_due', 'pages': []}]}})
+        self.assertEqual(self.state('ai')['gpters'], latest)
+
+    def test_game_decision_counts_are_bounded_and_removed_on_failure(self):
+        self.add(0, 'game', dict(status='completed', decision_count=5, review_count=1, included_count=3,
+                                  duplicate_count=1, display_variant_count=1, already_evaluated_count=6,
+                                  body='private'))
+        entry = self.state('game')['pipeline']
+        self.assertNotIn('private', str(entry))
+        self.assertEqual(entry['intake'], dict(decisions=5, included=3, duplicates=1, review=1,
+                                               variants=1, evaluated_before=6))
+        self.add(1, 'game', dict(status='failed'))
+        self.assertNotIn('intake', self.state('game')['pipeline'])
+
+    def test_budget_and_an_aggregate_view_do_not_advance_the_listing_success_clock(self):
+        page = {'source': 'gpters', 'items': 2, 'discovery_status': 'ok', 'status': 'ok',
+                'pages': [{'status': 'ok', 'scope': {'aggregate_view': {'verified': True}}}]}
+        result = {'status': 'partial', 'discovery': {'sources': [page]}}
+        self.add(0, 'ai', result)
+        self.assertEqual(self.state('ai')['gpters']['intake']['listing'], 'deferred')
+        page['pages'] = [{'status': 'ok'}, {'status': 'deferred_budget'}]
+        self.add(1, 'ai', result)
+        self.assertEqual(self.state('ai')['gpters']['intake']['listing'], 'partial')
+        self.assertNotIn('listing_success_at', self.state('ai')['gpters'])
+
     def test_other_sources_heartbeat_cannot_replace_the_last_real_ai_attempt(self):
         self.add(0, 'ai', {'status': 'partial', 'discovery': {'sources': [
             {'source': 'massgen', 'status': 'failed', 'pages': [{'status': 'blocked'}]},

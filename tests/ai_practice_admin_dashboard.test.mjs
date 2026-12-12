@@ -64,7 +64,12 @@ test("management fetches bounded metrics, suppresses late logout responses and h
     dc: [], registration: { entries: 6 },
     ai: [{ source_key: "ai-practice-hermes", name: "Hermes", last_status: "failed", recent: 51,
       retry_ready: 2, retry_held: 49, retry_waiting: 1, retry_truncated: true }],
-    as_of: "2026-12-10T14:30:00Z", utc_day: "2026-12-10", lanes: [] };
+    as_of: "2026-12-10T14:30:00Z", utc_day: "2026-12-10", lanes: [
+      { lane: "game", events: [{ source: "pipeline", status: "success",
+        intake: { decisions: 5, included: 3, review: 1, duplicates: 1, evaluated_before: 12, variants: 1 } }] },
+      { lane: "ai", events: [{ source: "hermes", status: "failure", intake: { decisions: 2, included: 1,
+        listing: "success", listed: 20, bodies: 2, incomplete: 3, held: 4 } }] },
+    ] };
   h.setFetch(async (path, options) => {
     assert.equal(path, "/api/operations");
     assert.equal(options.cache, "no-store");
@@ -76,6 +81,8 @@ test("management fetches bounded metrics, suppresses late logout responses and h
   assert.match(textOf(h.elements.operations), /계정 전체.*87,350행/);
   assert.match(textOf(h.elements.operations), /11\/24시간.*토픽 분류.*2,712행.*작업별 기록이 일부 없어요/);
   assert.match(textOf(h.elements.operations), /2026-12-09 · 기록 없음/);
+  assert.match(textOf(h.elements.operations), /판정 5건 중 선정 3건.*기존 처리 12건/);
+  assert.match(textOf(h.elements.operations), /성공 · 20건.*2 \/ 3 \/ 4.*2 \/ 1/);
   assert.match(textOf(h.elements.operations), /재등장 대기/);
   assert.match(textOf(h.elements.operations), /표본으로 표시한 출처/);
   assert.match(textOf(h.elements.operations), /50\+/);

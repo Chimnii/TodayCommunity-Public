@@ -52,6 +52,26 @@ function usageDays(hourly, lanes, hour) {
   return days;
 }
 
+function intakeSummary(lane, source, event) {
+  const value = event.intake;
+  if (!value || typeof value !== "object") return null;
+  const game = lane === "game" && source === "pipeline";
+  if (!game && (lane !== "ai" || ["pipeline", "history"].includes(source) ||
+      !["success", "failure", "partial", "deferred"].includes(value.listing))) return null;
+  const counts = game ? ["decisions", "included", "review", "duplicates", "evaluated_before", "variants"]
+    : ["decisions", "included", "listed", "bodies", "incomplete", "held"];
+  if (counts.some(key => !Number.isSafeInteger(value[key]) || value[key] < 0 ||
+      value[key] > (key === "listed" ? 100_000 : 10_000)) || value.included > value.decisions) return null;
+  const sample = Object.fromEntries(counts.map(key => [key, value[key]]));
+  if (game) {
+    if (value.review + value.included + value.duplicates > value.decisions) return null;
+  } else {
+    sample.listing = value.listing;
+    sample.listing_success_at = iso(event.listing_success_at);
+  }
+  return sample;
+}
+
 function clocks(row) {
   const { states } = row;
   const events = [];
@@ -59,6 +79,8 @@ function clocks(row) {
     if (source === "_usage") continue;
     if (!/^[a-z0-9_-]{1,64}$/u.test(source) || !["success", "failure", "critical", "deferred", "partial"].includes(event?.status)) continue;
     const progress = {};
+    const intake = intakeSummary(row.lane, source, event);
+    if (intake) progress.intake = intake;
     if (row.lane === "ai" && source === "history" &&
         Number.isSafeInteger(event.reports) && event.reports >= 0 && event.reports <= 3) {
       progress.reports = event.reports;

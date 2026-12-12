@@ -133,6 +133,14 @@ class CliHealthTests(unittest.TestCase):
 
 
 class AIAcquisitionRecoveryHealthTests(unittest.TestCase):
+    def test_unattempted_items_waiting_on_a_rate_limit_are_not_additional_failures(self):
+        result = {'status': 'partial', 'discovery': {'sources': [{'source': 'paperclip',
+            'status': 'partial', 'pages': [{'status': 'ok'}]}],
+            'fetches': [{'source': 'paperclip', 'status': 'deferred_rate_limit'}]}}
+        self.assertEqual(result_health(result, 'ai')['source:paperclip'], 'deferred')
+        result['discovery']['fetches'].append({'source': 'paperclip', 'status': 'blocked'})
+        self.assertEqual(result_health(result, 'ai')['source:paperclip'], 'failure')
+
     def test_unresolved_candidate_survives_other_success_without_new_failure(self):
         result = {'status': 'partial', 'discovery': {'sources': [{'source': 'gastown', 'status': 'ok',
             'pages': [{'status': 'ok', 'attempt_status': 'ok'}], 'unresolved_acquisition': {'items': 1}}],

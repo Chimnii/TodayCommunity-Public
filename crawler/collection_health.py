@@ -15,6 +15,14 @@ AI_SOURCES = {"hermes", "paperclip", "openclaw", "gastown", "pal", "langchain",
 NORMAL_BUDGET_ERRORS = {None, "", "Source request budget exhausted", "Discovery deadline exhausted"}
 
 
+def content_hold(fetch: Mapping) -> bool:
+    evidence = fetch.get("content_evidence") or {}
+    return (fetch.get("status") == "insufficient_content" and isinstance(evidence, dict)
+            and evidence.get("reason") == "observed_public_text_too_short"
+            and evidence.get("http_status") == 200 and type(evidence.get("text_chars")) is int
+            and 0 <= evidence["text_chars"] < 20 and evidence.get("rendered_bodies", 0) >= 1)
+
+
 def result_health(result: Mapping, lane: str) -> dict[str, str]:
     """Preserve partial outages per source; editorial decisions aren't failures."""
     status = result.get("status")
@@ -33,14 +41,8 @@ def result_health(result: Mapping, lane: str) -> dict[str, str]:
                 raise ValueError("Unrecognized AI health source")
             pages = source.get("pages", [])
             fetches = [f for f in discovery.get("fetches", []) if f.get("source") == name]
-            def content_hold(fetch):
-                evidence = fetch.get("content_evidence") or {}
-                return (fetch.get("status") == "insufficient_content" and isinstance(evidence, dict)
-                    and evidence.get("reason") == "observed_public_text_too_short"
-                    and evidence.get("http_status") == 200 and type(evidence.get("text_chars")) is int
-                    and 0 <= evidence["text_chars"] < 20 and evidence.get("rendered_bodies", 0) >= 1)
             failed = any(p.get("attempt_status", p.get("status")) in {"failed", "blocked", "partial", "oversized"} for p in pages)
-            failed |= any(f.get("status") not in {"ok", "cached", "deferred_budget", "budget"} and not content_hold(f)
+            failed |= any(f.get("status") not in {"ok", "cached", "deferred_budget", "deferred_rate_limit", "budget"} and not content_hold(f)
                           and (f.get("status") != "partial" or f.get("error") not in NORMAL_BUDGET_ERRORS)
                           for f in fetches)
             # A retained source failure on cooldown must not masquerade as
@@ -48,7 +50,7 @@ def result_health(result: Mapping, lane: str) -> dict[str, str]:
             unresolved = any(p.get("scope", {}).get("failures") for p in pages) or bool(source.get("unresolved_acquisition"))
             budget = (source.get("model_input_status") == "deferred"
                       or any(p.get("status") in {"budget", "deferred_budget"} for p in pages)
-                      or any(f.get("status") in {"budget", "deferred_budget"}
+                      or any(f.get("status") in {"budget", "deferred_budget", "deferred_rate_limit"}
                              or (f.get("status") == "partial" and f.get("error") in NORMAL_BUDGET_ERRORS)
                              for f in fetches))
             attempted = any(p.get("attempt_status", p.get("status")) in {"ok", "empty"}

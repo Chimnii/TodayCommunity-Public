@@ -174,6 +174,25 @@ test("daily breakdowns use the original batch, separate topic bills and reject u
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE|_usage|private/u);
 });
 
+test("the latest selection counts do not expose raw fetches, URLs, reasons or unvalidated fields", async t => {
+  const db = database(t);
+  const now = new Date().toISOString();
+  const insert = db.sqlite.prepare("INSERT INTO operations_lanes VALUES(?,?,?)");
+  const intake = { decisions: 2, included: 1, listing: "success", listed: 20, bodies: 2, incomplete: 3, held: 1 };
+  const event = { at: now, status: "partial", listing_success_at: now, intake: { ...intake, url: "PRIVATE" } };
+  insert.run("ai", now, JSON.stringify({ gpters: event,
+    hermes: { ...event, intake: { ...intake, listing: "PRIVATE" } },
+    langchain: { ...event, intake: { ...intake, decisions: 0 } },
+    paperclip: { ...event, intake: { ...intake, listed: 100001 } } }));
+  const game = { decisions: 7, included: 3, review: 1, duplicates: 1, evaluated_before: 3, variants: 0 };
+  insert.run("game", now, JSON.stringify({ pipeline: { ...event, intake: { ...game, title: "PRIVATE" } } }));
+  const report = await (await get(db)).json();
+  const ai = report.lanes.find(item => item.lane === "ai").events;
+  assert.deepEqual(ai.filter(row => row.intake).map(row => row.intake), [{ ...intake, listing_success_at: now }]);
+  assert.deepEqual(report.lanes.find(item => item.lane === "game").events[0].intake, game);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+});
+
 test("growth starts after a one-off storage reduction and preserves usage and aggregate-only maintenance", async t => {
   const db = database(t);
   const now = Date.now(), hour = Math.floor(now / 3600000);

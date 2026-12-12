@@ -385,6 +385,7 @@ function renderOperations(report) {
   }
   const ai = new Map(report.ai.map(item => [item.source_key.replace(/^ai-practice-/, ""), item]));
   const data = [];
+  const intakeRows = [];
   const problems = [];
   if (report.history?.length) {
     const latest = Math.max(...report.history.map(row => Number(row.secondary_bytes)));
@@ -414,6 +415,13 @@ function renderOperations(report) {
     if (!pipeline) data.push([name, "기록 대기", "—", "—", "—"]);
     for (const [key, event] of events) {
       const source = lane === "ai" ? ai.get(key) : null;
+      const counts = event.intake;
+      if (source && counts) {
+        intakeRows.push([source.name || key, `${healthNames[counts.listing]} · ${number(counts.listed)}건`,
+          formatDate(counts.listing_success_at),
+          [counts.bodies, counts.incomplete, counts.held].map(number).join(" / "),
+          `${number(counts.decisions)} / ${number(counts.included)}`, formatDate(event.at)]);
+      }
       const archive = lane === "ai" && key === "history";
       const topics = lane === "game" && key === "topics";
       const title = archive ? "비공개 기록 보관" : topics ? "커뮤니티 토픽" :
@@ -436,6 +444,20 @@ function renderOperations(report) {
   root.append(opsElement("h3", "수집 상태"),
     opsElement("p", problems.length ? problems.join(" · ") : jobs.size < Object.keys(laneNames).length
       ? "아직 실행 기록이 없는 경로가 있습니다." : "최근 기록에서 실패가 발견되지 않았습니다.", problems.length ? "ops-warning" : ""), status);
+  const game = jobs.get("game")?.events?.find(event => event.source === "pipeline");
+  if (game?.intake || intakeRows.length) {
+    const intake = opsElement("details");
+    intake.append(opsElement("summary", "게임소식·AI 실전 선정 결과"));
+    if (game?.intake) {
+      const g = game.intake;
+      intake.append(opsElement("p", `게임소식 · ${formatDate(game.at)} · 판정 ${number(g.decisions)}건 중 선정 ${number(g.included)}건, 검토 ${number(g.review)}건, 중복 제외 ${number(g.duplicates)}건. 판정 전에 기존 처리 ${number(g.evaluated_before)}건, 같은 기사의 다른 주소 ${number(g.variants)}건을 건너뛰었어요.`));
+    }
+    if (intakeRows.length) {
+      intake.append(opsTable(["AI 출처", "목록", "목록 성공", "본문 완료 / 미완료 / 보류", "판정 / 선정", "최근 시도"], intakeRows),
+        opsElement("p", "출처마다 마지막으로 시도한 실행을 표시합니다. 목록에는 이미 처리한 글이 포함되고 본문에는 이전에 발견한 후보가 포함될 수 있어요. 보류에는 요청 한도나 확인할 근거가 부족한 경우가 포함됩니다. 선정 건수는 공개된 글 수와 다를 수 있어요."));
+    }
+    root.append(intake);
+  }
   const pending = opsElement("details");
   pending.append(opsElement("summary", `AI 실전 최근 후보 · 등록 전 ${number(registration.entries)}${registration.manifests > 100 ? "+" : ""}건`),
     opsTable(["출처", "최근 미시도", "다시 확인", "시각 대기", "재등장 대기"], report.ai.map(row =>
