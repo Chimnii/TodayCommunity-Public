@@ -26,9 +26,18 @@
         <header class="policy-heading">
           <h1>개인정보 처리방침</h1>
           <p>
-            광고와 방문 통계에 사용되는 외부 서비스의 정보 처리 방식을 안내합니다.
+            이 브라우저에 저장하는 정보와 광고·방문 통계 서비스의 정보 처리 방식을 안내합니다.
           </p>
         </header>
+
+        <section class="policy-section" aria-labelledby="privacy-reading">
+          <h2 id="privacy-reading">새 글과 열어 본 글 표시</h2>
+          <p>지난 방문 이후 수집한 글과 직접 원문을 연 글을 구분하려고 이 브라우저의 로컬 저장소에 게시판별 기준 번호·시각과 최근 열어 본 글의 번호를 최대 1,200개까지 저장합니다. 이 기록에 제목·주소·검색어를 담지 않고 서버로 보내지 않습니다.</p>
+          <p>같은 브라우저를 함께 쓰는 사람에게도 표시됩니다. 저장을 끄면 기존 기록이 지워집니다. 모바일 상단 안내를 접거나 펼친 선택은 별도로 기억합니다.</p>
+          <p><label><input type="checkbox" id="reading-enabled" disabled /> 방문·열람 기록 저장</label></p>
+          <button type="button" class="button button-secondary" id="reading-clear" disabled>이 브라우저의 기록 지우기</button>
+          <p role="status" id="reading-status"></p>
+        </section>
 
         <section class="policy-section" aria-labelledby="privacy-ads">
           <h2 id="privacy-ads">광고</h2>
@@ -56,7 +65,7 @@
           <noscript><p>방문 통계 제외 설정에는 JavaScript가 필요합니다.</p></noscript>
         </section>
 
-        <p class="policy-date">시행일: 2026년 10월 19일</p>
+        <p class="policy-date">시행일: 2026년 12월 13일</p>
       </article>
 
       <footer class="site-footer">
@@ -67,5 +76,6 @@
       </footer>
     </main>
     <script src="/analytics.js" data-standalone data-track="false"></script>
+    <script type="module" src="/reading.js"></script>
   </body>
 </html>

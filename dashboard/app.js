@@ -1,4 +1,5 @@
 import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archiveTargetFromUrl } from "./archive-routes.js";
+import { browserStore, introPreference, readingHistory } from "./reading.js";
 
 const ORIGIN = "https://todaycommunity.chiment.kr";
 const ALL_TARGET = "all";
@@ -209,6 +210,10 @@ const state = {
 };
 
 const elements = {
+  intro: document.querySelector("#archive-intro"),
+  introToggle: document.querySelector("#intro-toggle"),
+  readingSummary: document.querySelector("#reading-summary"),
+  filterToggleLabel: document.querySelector("#filter-toggle-label"),
   archiveTabs: document.querySelector("#archive-tabs"),
   sourceDescription: document.querySelector("#source-description"),
   summaryTotal: document.querySelector("#summary-total"),
@@ -312,6 +317,70 @@ const dateTimeFormatter = new Intl.DateTimeFormat("ko-KR", {
   minute: "2-digit",
   hour12: false,
 });
+
+let reading = null;
+
+function showReadingStatus(link, status) {
+  const label = link.dataset.originalLabel || link.getAttribute("aria-label") || link.textContent;
+  link.dataset.originalLabel = label;
+  const description = status === "new" ? "지난 방문 이후 새로 수집" : status === "opened" ? "열어 본 글" : "";
+  link.dataset.reading = status;
+  link.setAttribute("aria-label", description ? `${description}, ${label}` : label);
+}
+
+function updateReadingSummary() {
+  const count = elements.posts.querySelectorAll('a.post-title-content[data-reading="new"]').length;
+  elements.readingSummary.hidden = count === 0;
+  elements.readingSummary.textContent = count ? `새 글 ${count}개` : "";
+}
+
+function refreshReadingStatus() {
+  if (!reading) return;
+  const items = new Map((state.archive?.posts || []).map(post => [post.post_id, post]));
+  for (const link of elements.posts.querySelectorAll("a.post-title-content[data-open-post]")) {
+    const post = items.get(Number(link.dataset.openPost));
+    if (post) showReadingStatus(link, reading.status(state.target, post));
+  }
+  updateReadingSummary();
+}
+
+function bindReadingControls() {
+  const store = browserStore();
+  reading = readingHistory(store);
+  const expand = expanded => {
+    elements.intro.dataset.expanded = String(expanded);
+    elements.introToggle.setAttribute("aria-expanded", String(expanded));
+    elements.introToggle.textContent = expanded ? "안내 접기" : "안내 펼치기";
+  };
+  expand(introPreference(store));
+  elements.introToggle.hidden = false;
+  elements.introToggle.addEventListener("click", () => {
+    const expanded = elements.intro.dataset.expanded !== "true";
+    expand(expanded);
+    introPreference(store, expanded);
+  });
+  function recordOpen(event) {
+    if (event.defaultPrevented || event.button !== (event.type === "auxclick" ? 1 : 0)) return;
+    const link = event.target.closest?.("a[data-open-post][href]");
+    if (!link) return;
+    const id = Number(link.dataset.openPost);
+    if (!Number.isSafeInteger(id) || id < 1) return;
+    reading.open(id);
+    refreshReadingStatus();
+  }
+  document.addEventListener("click", recordOpen);
+  document.addEventListener("auxclick", recordOpen);
+  window.addEventListener("storage", event => {
+    if (reading.sync(event.key)) refreshReadingStatus();
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) {
+      reading.sync(null);
+      refreshReadingStatus();
+      expand(introPreference(store));
+    }
+  });
+}
 
 async function initialize() {
   hydrateStateFromUrl();
@@ -530,6 +599,10 @@ async function loadArchive() {
     state.archive = withArchiveCatalog(payload);
     state.dataSource = "live";
     archiveBootstrapSnapshot = null;
+    if (reading && state.target !== FAVORITES_TARGET && !filteredArchiveRequest() &&
+        state.sortBy === defaultSortForTarget() && Number(payload.pagination?.page) === 1) {
+      reading.observe(state.target, payload.posts || []);
+    }
 
     if (hasSecretLinkSession()) {
       if (payload.target === FAVORITES_TARGET && favoritesRevision === state.favoritesRevision) {
@@ -1067,6 +1140,12 @@ function renderArchiveTabs() {
     tab.setAttribute("role", "tab");
     tab.href = buildArchiveHref(key);
     tab.textContent = ARCHIVE_TAB_LABELS[key] || String(archive.display_name || key);
+    const short = { "dcinside-singularity": "특갤", "dcinside-agent-stack": "에활갤",
+      "fmkorea-munich": "뮌헨", "game-news": "게임", "ai-practice": "AI 실전" }[key];
+    if (short) {
+      tab.setAttribute("aria-label", tab.textContent.includes(short) ? tab.textContent : short + " · " + tab.textContent);
+      tab.setAttribute("data-short", short);
+    }
     tab.setAttribute("aria-controls", "archive-board");
     tab.setAttribute("aria-selected", String(key === state.target));
     tab.tabIndex = key === state.target ? 0 : -1;
@@ -1170,6 +1249,14 @@ function render() {
     void loadFeedbackState(view.posts);
   }
   renderResultStatus(view);
+  if (reading) {
+    const active = filteredArchiveRequest() || (state.excludedArchiveKeys.size > 0 && canUseArchiveFilter());
+    elements.filterToggleLabel.textContent = active
+      ? "검색·필터 적용 중" : "검색·필터";
+    elements.resultCount.classList.toggle("is-duplicate-total", !active &&
+      state.target !== AI_PRACTICE_TARGET && state.target !== FAVORITES_TARGET && !state.archive?.error);
+    updateReadingSummary();
+  }
   if (state.target === AI_PRACTICE_TARGET) elements.resultCount.textContent += " · 새로 추가된 순";
   renderPagination(view.pagination);
   restoreArchiveTabFocus();
@@ -1494,6 +1581,9 @@ function renderTopicPanel() {
       const source = document.createElement("a");
       source.className = "topic-source";
       source.href = getSafeHttpUrl(representative.post_url);
+      const id = representative.post_id ?? state.archive?.posts?.find(post =>
+        post.post_url === representative.post_url)?.post_id;
+      if (Number.isSafeInteger(id) && id > 0) source.setAttribute("data-open-post", String(id));
       source.target = "_blank";
       source.rel = "noopener noreferrer";
       source.title = String(representative.title);
@@ -2453,6 +2543,10 @@ function createTitleCell(post, summaryId = "") {
       "aria-label",
       articleMode ? `${title}, 원문 열기` : `${title}, 댓글 ${comments}개, 원문 열기`
     );
+    if (reading && Number.isSafeInteger(post.post_id) && post.post_id > 0) {
+      content.dataset.openPost = String(post.post_id);
+      showReadingStatus(content, reading.status(state.target, post));
+    }
   }
 
   const titleText = document.createElement("span");
@@ -2545,6 +2639,7 @@ function createAiPracticeSummary(post, summaryId) {
     link.target = "_blank";
     link.rel = "noreferrer noopener";
     link.textContent = "원문 읽기 ↗";
+    if (Number.isSafeInteger(post.post_id) && post.post_id > 0) link.dataset.openPost = String(post.post_id);
     cell.append(link);
   }
   row.append(cell);
@@ -3048,6 +3143,7 @@ function compareExternalId(left, right) {
 }
 
 function bindEvents() {
+  bindReadingControls();
   elements.searchInput.addEventListener("compositionstart", handleSearchCompositionStart);
   elements.searchInput.addEventListener("compositionend", handleSearchCompositionEnd);
   elements.searchInput.addEventListener("input", () => {

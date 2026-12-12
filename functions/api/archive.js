@@ -525,6 +525,7 @@ function publicTopicTrends(snapshot, itemRows) {
       .filter((post) => post && typeof post === "object")
       .slice(0, 2)
       .map((post) => ({
+        ...(Number.isSafeInteger(post.post_id) && post.post_id > 0 ? { post_id: post.post_id } : {}),
         external_post_id: String(post.external_post_id ?? ""),
         title: String(post.title ?? ""),
         post_url: String(post.post_url ?? ""),
@@ -613,14 +614,14 @@ async function loadLegacyTopicTrends(db, archiveKey) {
                  (
                    SELECT json_group_array(
                      json_object(
-                       'external_post_id', representative.external_post_id,
+                       'post_id', representative.post_id, 'external_post_id', representative.external_post_id,
                        'title', representative.title,
                        'post_url', representative.post_url,
                        'created_at', representative.created_at
                      )
                    )
                    FROM (
-                     SELECT post.external_post_id, post.title, post.post_url,
+                     SELECT post.id AS post_id, post.external_post_id, post.title, post.post_url,
                             post.created_at
                      FROM community_topic_snapshot_representatives AS link
                      INNER JOIN posts AS post ON post.id = link.post_id

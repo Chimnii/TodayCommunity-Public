@@ -39,9 +39,10 @@
     <a class="skip-link" href="#archive-board">게시글 목록으로 건너뛰기</a>
 
     <main class="page-shell">
-      <header class="masthead">
+      <header class="masthead" id="archive-intro">
         <div class="masthead-copy">
           <div class="masthead-brand"><a class="masthead-home" href="/">오늘의 커뮤니티</a></div>
+          <button type="button" class="button button-secondary" id="intro-toggle" aria-controls="source-description" aria-expanded="false" hidden>안내 펼치기</button>
           <p id="source-description">
             디시인사이드 특이점이 온다 갤러리 (특갤) 실시간 인기글 모음.<br />
             <span>추천·댓글 반응과 말머리로 후보를 찾고, 일반 글에서도 AI 소식과 사용 경험을 찾아 본문을 검토합니다. <a class="selection-guide-link" href="/about#singularity-selection">선별 기준</a></span>
@@ -70,6 +71,8 @@
         <div class="archive-tabs" id="archive-tabs" role="tablist" aria-label="아카이브 목록">
           <a
             class="archive-tab"
+            aria-label="특이점이 온다 갤"
+            data-short="특갤"
             role="tab"
             aria-selected="true"
             aria-controls="archive-board"
@@ -77,6 +80,8 @@
           >특이점이 온다 갤</a>
           <a
             class="archive-tab"
+            aria-label="AI 활용 갤"
+            data-short="에활갤"
             role="tab"
             aria-selected="false"
             aria-controls="archive-board"
@@ -85,6 +90,8 @@
           >AI 활용 갤</a>
           <a
             class="archive-tab"
+            aria-label="Bayern Munich"
+            data-short="뮌헨"
             role="tab"
             aria-selected="false"
             aria-controls="archive-board"
@@ -93,6 +100,8 @@
           >Bayern Munich</a>
           <a
             class="archive-tab"
+            aria-label="게임 뉴스"
+            data-short="게임"
             role="tab"
             aria-selected="false"
             aria-controls="archive-board"
@@ -101,6 +110,8 @@
           >게임 뉴스</a>
           <a
             class="archive-tab"
+            aria-label="AI 실전"
+            data-short="AI 실전"
             role="tab"
             aria-selected="false"
             aria-controls="archive-board"
@@ -136,6 +147,7 @@
               </a>
             </div>
             <p id="result-count" aria-live="polite">목록을 불러오는 중입니다.</p>
+            <p id="reading-summary" aria-live="polite" title="지난 방문 이후 이 페이지에 새로 수집된 글" data-nosnippet hidden></p>
           </div>
           <div class="game-news-tools" id="game-news-tools" hidden>
             <button
@@ -178,7 +190,7 @@
                 aria-controls="filter-form"
                 aria-expanded="false"
               >
-                <span>검색·필터</span>
+                <span id="filter-toggle-label">검색·필터</span>
                 <span class="filter-toggle-state">펼치기</span>
               </button>
 
@@ -344,6 +356,7 @@
                 class="topic-panel-toggle"
                 id="topic-panel-toggle"
                 type="button"
+                aria-labelledby="topic-panel-title topic-panel-toggle-state"
                 aria-controls="topic-panel-content"
                 aria-expanded="true"
               >
