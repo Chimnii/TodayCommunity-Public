@@ -879,7 +879,32 @@ function filteredPageResponse(url, lastPage = 8) {
   }) };
 }
 
-test("filtered quick jumps walk at most five windows and reuse only matching fresh boundaries", async () => {
+test("filtered quick numbers use one request and retain only fresh forward starts", async () => {
+  const app = archiveRequestHarness({ fetchImpl: url => {
+    const params = new URL(url, "https://example.com").searchParams;
+    if (!params.get("seek")) return filteredPageResponse(url);
+    const page = Number(params.get("seek"));
+    const seek_cursors = Object.fromEntries(Array.from({ length: page - 1 }, (_, i) => [i + 2, "cursor-" + (i + 2)]));
+    return { ok: true, json: async () => ({ target: "dcinside-singularity", posts: [],
+      pagination: { mode: "sequential", page, page_size: 30, has_previous: true, has_next: true,
+        next_cursor: "cursor-" + (page + 1), seek_cursors } }) };
+  } });
+  app.state.search = "post";
+  app.state.page = 5;
+  await app.loadArchive();
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.state.cursor, "cursor-5");
+  assert.equal(app.state.page, 5);
+  assert.equal(new URL(app.urls[0], "https://example.com").searchParams.get("seek"), "5");
+  app.state.cursor = "";
+  app.state.page = 3;
+  await app.loadArchive();
+  assert.equal(app.calls.length, 2);
+  assert.equal(app.state.cursor, "cursor-3");
+  assert.equal(new URL(app.urls[1], "https://example.com").searchParams.has("seek"), false);
+});
+
+test("legacy filtered quick jumps walk at most five windows and reuse only matching fresh boundaries", async () => {
   let now = 1000;
   const app = archiveRequestHarness({ now: () => now, fetchImpl: url => filteredPageResponse(url) });
   app.state.search = "post";

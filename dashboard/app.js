@@ -411,10 +411,11 @@ async function fetchArchivePage(controller, bypassCache) {
     page = Math.max(...[...quickPageCursors.cursors.keys()].filter(value => value <= desiredPage));
     cursor = quickPageCursors.cursors.get(page);
   }
-  // At most five bounded requests for an unvisited filtered quick page.
-  // Only cursor boundaries are reused; content is fetched under normal TTLs.
+  // Fresh APIs can advance to a quick number in one response. A page still
+  // served by the old API during rollout may require up to five windows.
   for (let step = 0; step < QUICK_PAGE_COUNT; step += 1) {
-    const response = await fetch(buildApiUrl({ page, cursor }), {
+    const seek = walking && page < desiredPage ? desiredPage : 0;
+    const response = await fetch(buildApiUrl({ page, cursor, seek }), {
       cache: bypassCache ? "no-store" : "default",
       headers: { accept: "application/json", ...(bypassCache ? { "x-tc-refresh": "1" } : {}) },
       signal: controller.signal,
@@ -432,7 +433,16 @@ async function fetchArchivePage(controller, bypassCache) {
     const nextCursor = String(payload.pagination?.next_cursor || "");
     const hasNext = Boolean(payload.pagination?.has_next && nextCursor);
     if (filtered) {
-      if (actualPage <= QUICK_PAGE_COUNT) quickPageCursors.cursors.set(actualPage, cursor);
+      const starts = payload.pagination?.seek_cursors;
+      if (seek && starts && actualPage <= desiredPage) {
+        for (let index = page + 1; index <= actualPage; index++) {
+          if (typeof starts[index] === "string" && starts[index]) quickPageCursors.cursors.set(index, starts[index]);
+        }
+        cursor = starts[actualPage] || cursor;
+      }
+      // A Previous cursor points in the reverse direction. Never use it
+      // as the starting point for a subsequent forward jump.
+      if (walking && actualPage <= QUICK_PAGE_COUNT) quickPageCursors.cursors.set(actualPage, cursor);
       if (hasNext && actualPage < QUICK_PAGE_COUNT) quickPageCursors.cursors.set(actualPage + 1, nextCursor);
       if (!hasNext) quickPageCursors.endPage = actualPage;
     }
@@ -591,7 +601,7 @@ async function loadArchive() {
   }
 }
 
-function buildApiUrl({ page = state.page, cursor = state.cursor } = {}) {
+function buildApiUrl({ page = state.page, cursor = state.cursor, seek = 0 } = {}) {
   const params = new URLSearchParams({
     target: state.target,
     page: String(page),
@@ -614,6 +624,7 @@ function buildApiUrl({ page = state.page, cursor = state.cursor } = {}) {
   if (cursor) {
     params.set("cursor", cursor);
   }
+  if (seek) params.set("seek", String(seek));
   if (state.rankJump && !cursor && page > QUICK_PAGE_COUNT && !filteredArchiveRequest()) params.set("jump", "1");
   if (canUseArchiveFilter()) {
     for (const archiveKey of [...state.excludedArchiveKeys].sort()) {

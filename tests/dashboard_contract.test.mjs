@@ -458,7 +458,8 @@ test("uses quick numbered pages and accessible previous-next controls", () => {
   assert.match(app, /current\.setAttribute\("aria-current", "page"\)/);
   assert.match(app, /function goToCursor\(cursor, page\)/);
   assert.match(app, /state\.cursor = String\(cursor \|\| ""\)/);
-  assert.match(app, /function buildApiUrl\(\{ page = state\.page, cursor = state\.cursor \}/);
+  assert.match(app, /function buildApiUrl\(\{ page = state\.page, cursor = state\.cursor, seek = 0 \}/);
+  assert.match(app, /if \(seek\) params\.set\("seek", String\(seek\)\)/);
   assert.match(app, /params\.set\("cursor", cursor\)/);
   assert.match(app, /state\.cursor = String\(params\.get\("cursor"\)/);
   assert.match(app, /cursor: state\.cursor \|\| null/);

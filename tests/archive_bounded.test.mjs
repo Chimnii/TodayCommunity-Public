@@ -114,7 +114,91 @@ test("combined text search merges archive indexes into one shared window", async
   const statement = data.queries.find(entry => entry.sql.includes("WITH candidates"));
   const plan = data.sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.values);
   assert.ok(plan.some(step => step.detail.includes("MERGE (UNION ALL)")));
+  assert.doesNotMatch(statement.sql, /AS MATERIALIZED|OFFSET/iu);
   assert.equal(statement.rows, 512);
+});
+
+test("one filtered seek returns exactly the ordinary Next windows, including skipped sparse windows", async t => {
+  const data = fixture(3400);
+  t.after(() => data.sqlite.close());
+  data.sqlite.exec(`UPDATE posts SET archive_key='game-news' WHERE id % 3=0;
+    UPDATE posts SET status='hidden' WHERE id % 11=0;`);
+  for (const filters of ["q=post", "q=needle", "q=missing", "q=post&sort=upvotes",
+    "min_comments=4&sort=comments", "min_comments=2&min_upvotes=5", "min_upvotes=999",
+    "q=needle&target=all&exclude_archive=game-news", "q=post&target=all",
+    "q=needle&target=all&sort=upvotes", "q=needle&target=all&sort=comments"]) {
+    for (const size of [20, 100]) {
+      const params = new URLSearchParams(`view=list&page_size=${size}&${filters}`);
+      const pages = [null];
+      const cursors = {};
+      for (let page = 1; page <= 5; page++) {
+        const { body } = await request(data, params);
+        pages.push(body);
+        if (!body.pagination.has_next) break;
+        cursors[page + 1] = body.pagination.next_cursor;
+        params.set("cursor", cursors[page + 1]);
+      }
+      for (const start of [1, 2]) {
+        if (start === 2 && !cursors[2]) continue;
+        if (start === 1) params.delete("cursor"); else params.set("cursor", cursors[start]);
+        params.set("seek", "5");
+        data.queries.length = 0;
+        const { body } = await request(data, params);
+        const { seek_cursors: starts, ...pagination } = body.pagination;
+        assert.deepEqual({ ...body, pagination }, pages.at(-1), filters);
+        for (let page = start + 1; page < pages.length; page++) assert.equal(starts[page], cursors[page]);
+        const scans = data.queries.filter(row => row.sql.includes("WITH candidates"));
+        assert.ok(scans.length >= 1 && scans.length <= 6);
+        assert.ok(scans.every(row => !/AS MATERIALIZED|OFFSET/iu.test(row.sql)));
+        assert.ok(scans.reduce((n, q) => n + q.rows, 0) <= (6 - start) * 512);
+        if (filters === "q=post" && size === 20) assert.equal(scans.length, 1);
+      }
+    }
+  }
+});
+
+test("numeric probes stop early when full, resume sparse scans and reverse across ties", async t => {
+  const data = fixture(1200);
+  t.after(() => data.sqlite.close());
+  const params = new URLSearchParams({ min_upvotes: "1", page_size: "30", sort: "comments", view: "list" });
+  const first = (await request(data, params)).body;
+  assert.equal(data.queries.find(r => r.sql.includes("WITH candidates")).rows, 96);
+  params.set("cursor", first.pagination.next_cursor);
+  const second = (await request(data, params)).body;
+  params.set("cursor", second.pagination.previous_cursor);
+  assert.deepEqual((await request(data, params)).body.posts, first.posts);
+  data.queries.length = 0;
+  const empty = (await request(data, "min_comments=999&view=list")).body;
+  assert.equal(empty.posts.length, 0);
+  assert.equal(empty.pagination.has_next, true);
+  assert.deepEqual(data.queries.filter(r => r.sql.includes("WITH candidates")).map(r => r.rows), [96, 416]);
+});
+
+test("filtered seek rejects reverse cursors and out-of-range jumps before DB and partitions edge keys", async t => {
+  const data = fixture(1024);
+  t.after(() => data.sqlite.close());
+  const original = globalThis.caches;
+  t.after(() => { globalThis.caches = original; });
+  const cache = new Map();
+  globalThis.caches = { default: { async match(key) { return cache.get(key.url)?.clone(); },
+    async put(key, value) { cache.set(key.url, value.clone()); } } };
+  const base = "q=missing&view=list";
+  const { body: jump } = await request(data, base + "&seek=5");
+  assert.equal(jump.pagination.page, 3);
+  assert.equal(jump.pagination.has_next, false);
+  assert.ok(jump.pagination.previous_cursor);
+  assert.equal((await request(data, base)).body.pagination.page, 1);
+  assert.equal((await request(data, base + "&seek=2")).body.pagination.page, 2);
+  assert.equal((await request(data, base + "&seek=5")).response.headers.get("x-tc-cache"), "hit");
+  const previous = new URLSearchParams({ cursor: jump.pagination.previous_cursor, q: "missing", view: "list" });
+  assert.equal((await request(data, previous)).body.pagination.page, 2);
+  data.queries.length = 0;
+  for (const path of ["view=list&seek=5", "q=test&seek=4", base + "&seek=1", base + "&seek=6",
+    base + "&seek=10", base + "&seek=2.2", previous + "&seek=5"]) {
+    const response = await onRequestGet({ request: new Request("https://example.com/api/archive?" + path), env: { DB: data.db } });
+    assert.equal(response.status, 400, path);
+  }
+  assert.equal(data.queries.length, 0);
 });
 
 test("empty sparse windows remain navigable and never report an exhausted search early", async () => {
@@ -624,8 +708,9 @@ test("AI first-publication SQL traverses tied dates both ways with the scoped in
     for (const query of data.queries.filter(row => row.sql.includes("id AS cursor_id"))) {
       const plan = data.sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.values).map(row => row.detail).join("\n");
       assert.match(plan, /USING INDEX idx_posts_ai_first_published/, plan);
-      // The final "SCAN posts" reads the already capped MATERIALIZED candidates
-      // alias; the underlying posts lookup must seek the dedicated index.
+      // The ordered capped candidates can stream into the match projection.
+      // The underlying posts lookup must seek the dedicated index.
+      assert.doesNotMatch(query.sql, /AS MATERIALIZED/u);
       assert.match(plan, /SEARCH posts USING INDEX idx_posts_ai_first_published/, plan);
       assert.doesNotMatch(plan, /USE TEMP B-TREE|USING INDEX idx_posts_archive_created_at/, plan);
       assert.ok(query.rows <= 512);

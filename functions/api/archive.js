@@ -265,6 +265,7 @@ function buildCacheKey(
     sort,
     excludedArchives,
     cursor,
+    seek,
   }
 ) {
   const cacheUrl = new URL(url.pathname, url.origin);
@@ -281,6 +282,7 @@ function buildCacheKey(
     topic: topicId ? String(topicId) : "",
     sort,
     cursor,
+    seek: seek ? String(seek) : "",
   };
 
   for (const [name, value] of Object.entries(normalized)) {
@@ -461,6 +463,38 @@ function makeCursor(direction, page, row, sort, signature, inclusive = false) {
     key: cursorKeyForRow(row, sort),
     ...(inclusive ? { inclusive: true } : {}),
   });
+}
+
+// A quick number denotes the same bounded windows as following Next. When
+// a page fills early, retain the unused suffix for the next window. Fetch
+// only its missing tail, from the last key actually read. This also works
+// when a window has no matches or exactly pageSize matches.
+async function seekFiltered({ rows, limit, statement, sort, page, pageSize, signature, seek, direction }) {
+  let exhausted = rows.length < limit;
+  const starts = {};
+  let boundary;
+  for (;;) {
+    let matches = rows.filter(row => Number(row.matches_filter ?? 1) === 1);
+    if (!exhausted && rows.length < MAX_SCAN_ROWS && matches.length <= pageSize) {
+      const need = MAX_SCAN_ROWS - rows.length;
+      const after = { direction, key: cursorKeyForRow(rows.at(-1), sort) };
+      const more = (await statement(after, need).all()).results;
+      exhausted = more.length < need;
+      rows = rows.concat(more);
+      matches = rows.filter(row => Number(row.matches_filter ?? 1) === 1);
+    }
+    if (page >= seek || (matches.length <= pageSize && rows.length < MAX_SCAN_ROWS)) break;
+    const used = matches.length > pageSize ? rows.indexOf(matches[pageSize - 1]) + 1 : rows.length;
+    boundary = rows[used - 1];
+    starts[++page] = makeCursor("next", page, boundary, sort, signature);
+    rows = rows.slice(used);
+    if (!rows.length) {
+      const after = { direction, key: cursorKeyForRow(boundary, sort) };
+      rows = (await statement(after, MAX_SCAN_ROWS).all()).results;
+      exhausted = rows.length < MAX_SCAN_ROWS;
+    }
+  }
+  return { rows, page, starts, boundary };
 }
 
 function parseJsonArray(value) {
@@ -829,6 +863,12 @@ export async function onRequestGet(context) {
     if (cursor === false || (cursor && cursor.page > maxPage)) {
       return jsonResponse({ error: "Archive cursor is invalid or expired." }, 400);
     }
+    const seekRaw = url.searchParams.get("seek");
+    const seek = seekRaw === null ? 0 : Number(seekRaw);
+    if (seekRaw !== null && (!filteredMode || !listOnly || cursor?.direction === "previous"
+        || !/^[2-5]$/u.test(seekRaw) || seek > QUICK_PAGE_COUNT || seek <= (cursor?.page ?? 1))) {
+      return jsonResponse({ error: "Invalid filtered page." }, 400);
+    }
 
     // This endpoint contains only public data. Personal feedback and auth stay
     // in their separate no-store endpoints; cookies do not vary this response.
@@ -859,6 +899,7 @@ export async function onRequestGet(context) {
         sort,
         excludedArchives,
         cursor: rawCursor,
+        seek,
       });
     usage.cache = cacheable ? "miss" : "bypass";
     if (edgeCache) {
@@ -1041,7 +1082,6 @@ export async function onRequestGet(context) {
       );
     }
     const requestedPostIndex = batchStatements.length;
-    const cursorBoundary = buildCursorBoundary(sort, cursor);
     const columns = `archive_key, source_key, external_post_id, subject, title, post_url,
       original_title, summary, publisher, content_kind, evidence_level,
       created_at, created_at_raw, created_at_basis, created_at_precision, first_published_at,
@@ -1049,6 +1089,8 @@ export async function onRequestGet(context) {
       status, id AS cursor_id`;
     let batchResults;
     let rankedRevision;
+    let filterStatement;
+    let firstLimit = candidateLimit;
     if (rankRequested) {
       const ranked = await readRankedPage(db, relevantStatsRows.map(row => row.archive_key),
         allArchives ? excludedArchives : null, requestedPage, pageSize, columns, batchStatements, initialRank);
@@ -1061,39 +1103,37 @@ export async function onRequestGet(context) {
       offset = (page - 1) * pageSize;
     } else if (sequentialMode) {
       const filter = buildCandidateFilter(query, minUpvotes, minComments, subject, topicId);
-      const candidateBindings = [];
       // SQLite merges the ordered archive index scans up to one shared limit. Private and
       // excluded rows must never become an exposed continuation boundary.
       const candidateArchives = allArchives ? relevantStatsRows.map((row) => row.archive_key) : [target];
-      const candidateQueries = candidateArchives.map((archiveKey) => {
-        candidateBindings.push(archiveKey, ...cursorBoundary.bindings, archiveKey);
-        return `SELECT ${filteredMode ? "*" : columns} FROM posts
-          WHERE posts.status = 'active' AND posts.archive_key = ?
-          ${cursorBoundary.sql ? `AND ${cursorBoundary.sql}` : ""}
-          AND EXISTS (SELECT 1 FROM archives WHERE archive_key = ? AND is_public = 1)`;
-      });
-      const candidateSql = candidateQueries.length
-        ? candidateQueries.join(" UNION ALL ")
-        : `SELECT ${filteredMode ? "*" : columns} FROM posts WHERE 0`;
-      // With no post filters, merge the ordered index streams directly. The
-      // materialized window is only needed to bound sparse filter evaluation.
       const order = buildOrderClause(sort, direction, filteredMode ? "id" : "cursor_id");
-      if (!filteredMode) {
-        batchStatements.push(db.prepare(`
-          ${candidateSql}
-          ORDER BY ${order} LIMIT ${candidateLimit}
-        `).bind(...candidateBindings));
-      } else {
-        batchStatements.push(db.prepare(`
-          WITH candidates AS MATERIALIZED (
-            ${candidateSql}
-            ORDER BY ${order} LIMIT ${candidateLimit}
-          )
+      const selection = filteredMode ? columns.replace("id AS cursor_id", "id") : columns;
+      filterStatement = (at, limit) => {
+        const bound = buildCursorBoundary(sort, at);
+        const bindings = [];
+        const queries = candidateArchives.map(archiveKey => {
+          bindings.push(archiveKey, ...bound.bindings, archiveKey);
+          return `SELECT ${selection} FROM posts
+            WHERE posts.status = 'active' AND posts.archive_key = ?
+            ${bound.sql ? `AND ${bound.sql}` : ""}
+            AND EXISTS (SELECT 1 FROM archives WHERE archive_key = ? AND is_public = 1)`;
+        });
+        const sql = queries.join(" UNION ALL ") || `SELECT ${selection} FROM posts WHERE 0`;
+        const window = `${sql} ORDER BY ${order} LIMIT ${limit}`;
+        if (!filteredMode) return db.prepare(window).bind(...bindings);
+        // LIMIT stays inside the ordered index scan. Compute the match in
+        // projection, never in WHERE, so sparse searches cannot read past it.
+        return db.prepare(`
+          WITH candidates AS NOT MATERIALIZED (${window})
           SELECT ${columns}, CASE WHEN ${filter.sql} THEN 1 ELSE 0 END AS matches_filter
           FROM candidates AS posts
           ORDER BY ${order}
-        `).bind(...candidateBindings, ...filter.bindings));
+        `).bind(...bindings, ...filter.bindings);
+      };
+      if (filteredMode && !query && !topicId && !subject) {
+        firstLimit = Math.min(MAX_SCAN_ROWS, Math.max(96, (Math.max(page, seek) - page + 1) * pageSize * 2 + 1));
       }
+      batchStatements.push(filterStatement(cursor, firstLimit));
     } else {
       batchStatements.push(db.prepare(`
         SELECT ${columns} FROM posts WHERE archive_key = ? AND status = 'active'
@@ -1135,7 +1175,18 @@ export async function onRequestGet(context) {
       const metadata = { sources, runs, topic_trends: topicTrends, expires_at: Date.now() + 120_000 };
       await storePublicCache(metadataCache, metadataKey, jsonResponse(metadata), context);
     }
-    const postRows = (requestedPostResult.results ?? []).slice(shallowSkip);
+    let postRows = (requestedPostResult.results ?? []).slice(shallowSkip);
+    let jumpStarts;
+    let seekBoundary;
+    if (filteredMode && (seek || firstLimit < candidateLimit)) {
+      const result = await seekFiltered({ rows: postRows, limit: firstLimit, statement: filterStatement,
+        sort, page, pageSize, signature, seek, direction });
+      page = result.page;
+      offset = (page - 1) * pageSize;
+      postRows = result.rows;
+      if (seek) jumpStarts = result.starts;
+      seekBoundary = result.boundary;
+    }
     const matchingRows = sequentialMode
       ? postRows.filter((row) => Number(row.matches_filter ?? 1) === 1) : postRows;
     const hasExtraRow = matchingRows.length > visibleLimit;
@@ -1147,11 +1198,11 @@ export async function onRequestGet(context) {
       ? direction === "previous" ? page > 1 && canContinue : page > 1 : page > 1;
     const hasNext = rankRequested ? page < exactTotalPages : sequentialMode
       ? direction === "previous" ? !reversePage : canContinue : page < exactTotalPages;
-    const exhaustedBoundary = cursor ? {
+    const exhaustedBoundary = seekBoundary ?? (cursor ? {
       cursor_id: cursor.key.at(-1),
       [isDateSort(sort) ? SORT_COLUMNS[sort] : "created_at"]: cursor.key.at(-2),
       ...(isDateSort(sort) ? {} : { [sort]: cursor.key[0] }),
-    } : null;
+    } : null);
     const previousBoundary = (direction === "previous" ? scannedThrough : postRows[0]) ?? exhaustedBoundary;
     const nextBoundary = (direction === "previous" ? postRows[0] : scannedThrough) ?? exhaustedBoundary;
     const previousCursor = sequentialMode && hasPrevious && previousBoundary
@@ -1202,6 +1253,7 @@ export async function onRequestGet(context) {
         has_next: hasNext,
         previous_cursor: previousCursor,
         next_cursor: nextCursor,
+        ...(jumpStarts ? { seek_cursors: jumpStarts } : {}),
       },
       ...(listOnly ? { runs_deferred: true } : { runs }),
       posts,
