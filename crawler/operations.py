@@ -52,18 +52,44 @@ def _state(result, lane, timestamp):
         health['pipeline'] = 'failure'
     elif result.get('status') == 'partial' or any(v in ('critical', 'failure') for v in health.values()):
         health['pipeline'] = 'partial' if health['pipeline'] == 'success' else health['pipeline']
+    # json_patch should retain the last real outcome while another AI
+    # source runs on its own six-hour clock (or waits for Retry-After).
+    idle = {row.get('source') for row in (result.get('discovery') or {}).get('sources', [])
+            if row.get('status') == 'not_due' and not row.get('pages')}
+    phases = {row.get('target'): row for row in result.get('results', [])} if lane == 'finalize' else {}
     state = {}
     for name, value in health.items():
         key = name.removeprefix('source:')
         if name != 'pipeline' and key not in _SOURCES[group]:
             continue
+        if lane == 'ai' and key in idle and value == 'deferred':
+            continue
         item = {'status': value, 'at': timestamp}
+        if key in phases:
+            row = phases[key]
+            tracked = [p for p in row.get('phases', []) if p.get('run_type') == 'finalize_recent']
+            # Clear the prior counts if this attempt stopped before scanning.
+            item.update(intervals=None, unordered=None)
+            if tracked:
+                phase = tracked[0]
+                committed = phase.get('committed_intervals', 0)
+                if type(committed) is int and 0 <= committed <= 10000:
+                    item['intervals'] = committed
+                item['unordered'] = len(set(phase.get('unordered_pages', [])))
+                if (row.get('status') == 'partial' and (item['intervals'] or item['unordered'])
+                        and not any(row.get(k) for k in ('error', 'persistence_error', 'persistence_warnings'))
+                        and all(p.get('status') in {'completed', 'partial', 'skipped'}
+                                for p in row.get('phases', []))):
+                    value = item['status'] = 'partial'
         # json_patch keeps the previous success on failure/deferral.
         if value == 'success':
             item['success_at'] = timestamp
         elif value in ('failure', 'critical', 'partial'):
             item['problem_at'] = timestamp
         state[key] = item
+    if (lane == 'finalize' and health['pipeline'] in {'deferred', 'success'}
+            and any(event['status'] == 'partial' for event in state.values())):
+        state['pipeline'] = {'status': 'partial', 'at': timestamp, 'problem_at': timestamp}
     return state
 
 

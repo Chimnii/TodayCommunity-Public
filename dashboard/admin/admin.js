@@ -308,6 +308,9 @@ function renderOperations(report) {
   metric("오늘 수집 쓰기", usage.runs ? percent(usage.rows_written, limits.rows_written) : "기록 없음", usage.rows_written >= limits.rows_written * 0.8);
   const period = trend ? ` · ${formatDate(trend.since)} 이후 평균` : " · 1시간 이상 관측하면 증감 표시";
   const storage = size ? `${mb(size)} / ${mb(limits.bytes)} 사용` : "DB 크기 확인 중";
+  const observedDays = trend ? (Date.parse(report.as_of) - Date.parse(trend.since)) / 86400000 : 0;
+  const estimate = size && observedDays >= 1 && trend.bytes_per_day > 0
+    ? ` · 같은 증가 속도라면 한도까지 약 ${number(Math.max(0, Math.floor((limits.bytes - size) / trend.bytes_per_day)))}일` : "";
   const rows = report.account.map(row => [row.utc_day, percent(row.rows_read, limits.rows_read),
     percent(row.rows_written, limits.rows_written), formatDate(row.sampled_at)]);
   const detail = opsElement("details");
@@ -315,20 +318,25 @@ function renderOperations(report) {
   if (rows.length) detail.append(opsTable(["기준일(UTC)", "읽기", "쓰기", "확인 시각"], rows));
   else detail.append(opsElement("p", "최근 8일간 확인한 계정 기록이 없습니다."));
   detail.append(opsElement("p", "계정 사용량은 운영자가 확인한 시점의 값이며 집계 지연이 있습니다. 위 수집 사용량을 더하지 마세요."));
-  root.replaceChildren(overview, opsElement("p", storage + period),
+  root.replaceChildren(overview, opsElement("p", storage + period + estimate),
     opsElement("p", `${report.utc_day} UTC · 수집 ${usage.runs}회 종료 기준 · 한국 오전 9시 초기화. 화면 조회와 관리 작업, 기록이 누락된 실행은 제외됩니다.`), detail);
   const info = rank ? `목차 ${rank.mode === "public" ? "사용 중" : "점검 중"} · ${rank.groups_count}묶음 · 정비 대기 ${rank.waiting}` : "목차 기록 없음";
   root.append(opsElement("h3", "최종 검사와 선별 대기"), opsElement("p", info));
+  const jobs = new Map(report.lanes.map(item => [item.lane, item]));
+  const lastCheck = new Map((jobs.get("finalize")?.events || []).map(event => [event.source, event]));
   const dc = report.dc.map(row => {
     const hours = (Date.parse(report.as_of) - Date.parse(row.covered_at)) / 3600000;
+    const checked = lastCheck.get(row.source_key);
+    const progress = checked?.intervals == null ? "—"
+      : `${number(checked.intervals)}구간 저장` + (checked.unordered ? ` · 순서 불명 ${number(checked.unordered)}쪽` : "");
     return [sourceNames[row.source_key] || row.source_key, formatDate(row.covered_at),
       Number.isFinite(hours) ? `${Math.max(0, Math.floor(hours))}시간 전` : "미확인",
+      progress,
       bounded(row.title, 500), [row.body, row.selected, row.approved].map(value => bounded(value, 500)).join(" / ")];
   });
-  root.append(opsTable(["출처", "최근 확인 글 시각", "경과", "제목", "본문 / 선정 / 발행"], dc),
-    opsElement("p", "최종 검사로 확인된 가장 최근 글의 시각입니다. 그 이전의 모든 구간이 완료됐다는 뜻은 아닙니다."));
+  root.append(opsTable(["출처", "최근 확인 글 시각", "경과", "직전 검사", "제목", "본문 / 선정 / 발행"], dc),
+    opsElement("p", "시각은 최종 검사로 확인한 가장 최근 글 기준입니다. 순서가 불분명한 페이지는 확인을 보류하므로 그 이전에도 미확인 구간이 남을 수 있습니다."));
   const ai = new Map(report.ai.map(item => [item.source_key.replace(/^ai-practice-/, ""), item]));
-  const jobs = new Map(report.lanes.map(item => [item.lane, item]));
   const data = [];
   const problems = [];
   for (const [lane, name] of Object.entries(laneNames)) {

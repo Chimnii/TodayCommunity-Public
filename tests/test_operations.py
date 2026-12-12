@@ -84,6 +84,39 @@ class OperationsTest(unittest.TestCase):
             self.assertNotIn('private', stream.getvalue())
             self.assertEqual(save.call_args.args[0][0][1][2:5], [65536, 12, 3])
 
+    def test_other_sources_heartbeat_cannot_replace_the_last_real_ai_attempt(self):
+        self.add(0, 'ai', {'status': 'partial', 'discovery': {'sources': [
+            {'source': 'massgen', 'status': 'failed', 'pages': [{'status': 'blocked'}]},
+            {'source': 'hermes', 'pages': [{'status': 'ok'}]}]}})
+        before = self.state('ai')
+        self.add(60, 'ai', {'status': 'success', 'discovery': {'sources': [
+            {'source': 'massgen', 'status': 'not_due', 'pages': []},
+            {'source': 'hermes', 'status': 'not_due', 'pages': []},
+            {'source': 'anthropic', 'status': 'ok', 'pages': [{'status': 'ok'}]}]}})
+        after = self.state('ai')
+        for source in ['massgen', 'hermes']:
+            self.assertEqual(before[source], after[source])
+        self.assertEqual(after['anthropic']['status'], 'success')
+
+    def test_finalization_summarizes_progress_without_paths_and_preserves_hard_failure(self):
+        key = 'dcinside-singularity'
+        row = {'target': key, 'status': 'partial', 'phases': [
+            {'run_type': 'finalize_recent', 'status': 'partial', 'stop_reason': 'deep_time_reservation',
+             'committed_intervals': 36, 'unordered_pages': [7121, 7122, 7121]},
+            {'run_type': 'backfill_history', 'status': 'partial', 'stop_reason': 'request_timeout_budget',
+             'committed_intervals': 88}]}
+        self.add(0, 'finalize', {'status': 'partial', 'results': [row]})
+        state = self.state('finalize')
+        self.assertEqual(state['pipeline']['status'], 'partial')
+        self.assertEqual(state[key]['status'], 'partial')
+        self.assertEqual((state[key]['intervals'], state[key]['unordered']), (36, 2))
+        self.assertNotIn('7121', str(state))
+        self.add(1, 'finalize', {'status': 'failed', 'results': [{**row, 'persistence_error': 'PRIVATE'}]})
+        self.assertEqual(self.state('finalize')[key]['status'], 'failure')
+        self.add(2, 'finalize', {'status': 'failed', 'results': [{'target': key, 'status': 'failed'}]})
+        self.assertNotIn('intervals', self.state('finalize')[key])
+        self.assertNotIn('unordered', self.state('finalize')[key])
+
     def test_analytics_snapshots_are_separate_and_rotate(self):
         with patch('crawler.operations._read_account_daily_usage') as read, patch.object(
                 self.client, 'execute', side_effect=lambda sql, args, **_: self.db.execute(sql, args)):

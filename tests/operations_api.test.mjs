@@ -97,3 +97,17 @@ test("operations responds generically when a query fails", async t => {
   assert.equal(response.status, 500);
   assert.doesNotMatch(await response.text(), /PRIVATE/u);
 });
+
+test("finalization progress exposes only bounded aggregate counts", async t => {
+  const db = database(t);
+  db.sqlite.prepare("INSERT INTO operations_lanes VALUES (?,?,?)").run("finalize", new Date().toISOString(),
+    JSON.stringify({
+      "dcinside-singularity": { status: "partial", intervals: 36, unordered: 3, pages: ["PRIVATE"] },
+      "dcinside-ai-utilize": { status: "failure", intervals: "PRIVATE", unordered: -1 },
+    }));
+  const { events } = (await (await get(db)).json()).lanes.find(row => row.lane === "finalize");
+  assert.equal(events[0].intervals, 36);
+  assert.equal(events[0].unordered, 3);
+  assert.ok(!("intervals" in events[1]) && !("unordered" in events[1]));
+  assert.doesNotMatch(JSON.stringify(events), /PRIVATE/u);
+});

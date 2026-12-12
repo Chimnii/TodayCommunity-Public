@@ -21,7 +21,13 @@ function clocks(row) {
   const events = [];
   for (const [source, event] of Object.entries(states)) {
     if (!/^[a-z0-9_-]{1,64}$/u.test(source) || !["success", "failure", "critical", "deferred", "partial"].includes(event?.status)) continue;
-    events.push({ source, status: event.status, at: iso(event.at),
+    const progress = {};
+    if (row.lane === "finalize" && sources.includes(source)) {
+      for (const key of ["intervals", "unordered"]) {
+        if (Number.isSafeInteger(event[key]) && event[key] >= 0 && event[key] <= 10000) progress[key] = event[key];
+      }
+    }
+    events.push({ source, status: event.status, at: iso(event.at), ...progress,
       success_at: iso(event.success_at), problem_at: iso(event.problem_at) });
   }
   return { lane: row.lane, at: iso(row.sampled_at), events };
