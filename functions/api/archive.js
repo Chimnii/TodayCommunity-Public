@@ -60,7 +60,7 @@ const JUMP_TTL_SECONDS = 30;
 
 function jumpCacheKey(pageKey, revision, rows) {
   const url = new URL(pageKey.url);
-  url.searchParams.set("format", "ranked-v1");
+  url.searchParams.set("format", url.searchParams.get("format") === "list-v1" ? "ranked-list-v1" : "ranked-v1");
   url.searchParams.set("revision", String(revision));
   url.searchParams.set("catalog", JSON.stringify(rows.map(row => [
     row.archive_key, row.content_kind, row.updated_at, row.stats_version, row.active_post_count,
@@ -242,13 +242,13 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) 
   };
 }
 
-function buildOrderClause(sort, direction = "next") {
+function buildOrderClause(sort, direction = "next", id = "id") {
   const primaryColumn = SORT_COLUMNS[sort] ?? SORT_COLUMNS.created_at;
   const order = direction === "previous" ? "ASC" : "DESC";
   if (isDateSort(primaryColumn)) {
-    return `${primaryColumn} ${order}, id ${order}`;
+    return `${primaryColumn} ${order}, ${id} ${order}`;
   }
-  return `${primaryColumn} ${order}, created_at ${order}, id ${order}`;
+  return `${primaryColumn} ${order}, created_at ${order}, ${id} ${order}`;
 }
 
 function buildCacheKey(
@@ -269,7 +269,7 @@ function buildCacheKey(
 ) {
   const cacheUrl = new URL(url.pathname, url.origin);
   const normalized = {
-    format: "quick-pages-v5",
+    format: url.searchParams.get("view") === "list" ? "list-v1" : "quick-pages-v5",
     ...(target === AI_PRACTICE_TARGET ? { ordering: AI_ORDERING_VERSION } : {}),
     target,
     page: String(requestedPage),
@@ -638,6 +638,90 @@ function publicArchive(row) {
   };
 }
 
+function recentRunsStatement(db, target) {
+  // If all ten newest runs are public, no older run can qualify.
+  // Otherwise retain the bounded per-source lookup for sparse visibility.
+  return target === ALL_TARGET
+    ? db.prepare(`
+        WITH newest AS MATERIALIZED (
+          SELECT id, source_key FROM crawl_runs ORDER BY id DESC LIMIT 10
+        ), visible AS MATERIALIZED (
+          SELECT newest.id FROM newest
+          CROSS JOIN sources ON sources.source_key = newest.source_key
+          CROSS JOIN archives ON archives.archive_key = sources.archive_key
+          WHERE archives.is_public = 1
+        ), complete AS MATERIALIZED (
+          SELECT EXISTS (SELECT 1 FROM visible LIMIT 1 OFFSET 9) AS ok
+        ), recent_ids AS (
+          SELECT id FROM visible WHERE (SELECT ok FROM complete)
+          UNION ALL
+          SELECT CAST(ids.value AS INTEGER) AS id FROM sources
+          JOIN archives ON archives.archive_key = sources.archive_key AND archives.is_public = 1
+          CROSS JOIN json_each((
+            SELECT json_group_array(id) FROM (
+              SELECT id FROM crawl_runs INDEXED BY idx_crawl_runs_source_id
+              WHERE source_key = sources.source_key ORDER BY id DESC LIMIT 10
+            )
+          )) AS ids
+          WHERE NOT (SELECT ok FROM complete)
+          ORDER BY id DESC LIMIT 10
+        )
+        SELECT runs.source_key, sources.site_name, sources.board_name,
+               runs.run_type, runs.status, runs.scanned_pages, runs.scanned_posts, runs.matched_posts,
+               runs.started_at, runs.finished_at,
+               CASE WHEN runs.status IN ('failed', 'blocked')
+                         AND TRIM(COALESCE(runs.error_message, '')) <> ''
+                    THEN 1 ELSE 0 END AS had_error
+        FROM recent_ids CROSS JOIN crawl_runs AS runs ON runs.id = recent_ids.id
+        CROSS JOIN sources ON sources.source_key = runs.source_key
+        ORDER BY runs.id DESC
+      `)
+    : db
+        .prepare(
+          `
+          WITH archive_sources AS (
+            SELECT source_key, site_name, board_name
+            FROM sources
+            WHERE archive_key = ?
+              AND EXISTS (SELECT 1 FROM archives WHERE archive_key = ? AND is_public = 1)
+          )
+          SELECT runs.source_key, sources.site_name, sources.board_name,
+                 runs.run_type, runs.status, runs.scanned_pages, runs.scanned_posts,
+                 runs.matched_posts, runs.started_at, runs.finished_at,
+                 CASE
+                   WHEN runs.status IN ('failed', 'blocked')
+                    AND runs.error_message IS NOT NULL
+                    AND TRIM(runs.error_message) <> ''
+                   THEN 1
+                   ELSE 0
+                 END AS had_error
+          FROM archive_sources AS sources
+          INNER JOIN crawl_runs AS runs
+            ON runs.id IN (
+              SELECT source_runs.id
+              FROM crawl_runs AS source_runs
+              WHERE source_runs.source_key = sources.source_key
+              ORDER BY source_runs.id DESC
+              LIMIT 10
+            )
+          ORDER BY runs.id DESC
+          LIMIT 10
+          `
+        )
+        .bind(target, target);
+}
+
+function publicRuns(rows) {
+  return (rows ?? []).map(
+    ({ had_error: hadError, error_message: _discardedError, ...run }) => ({
+      ...run,
+      error_message: Number(hadError)
+        ? "수집 처리 중 오류가 발생했습니다."
+        : null,
+    })
+  );
+}
+
 function firstResult(result) {
   return result?.results?.[0] ?? null;
 }
@@ -677,6 +761,9 @@ export async function onRequestGet(context) {
       return jsonResponse({ error: "Unknown archive target." }, 400);
     }
 
+    const listOnly = url.searchParams.get("view") === "list";
+    const runsOnly = url.searchParams.get("view") === "runs";
+    usage.view = runsOnly ? "runs" : listOnly ? "list" : "full";
     const pageSize = normalizePositiveInteger(
       url.searchParams.get("page_size"),
       DEFAULT_PAGE_SIZE,
@@ -745,32 +832,34 @@ export async function onRequestGet(context) {
 
     // This endpoint contains only public data. Personal feedback and auth stay
     // in their separate no-store endpoints; cookies do not vary this response.
-    const rankRequested = url.searchParams.get("jump") === "1" && !cursor && requestedPage > QUICK_PAGE_COUNT;
-    const rankEligible = context.env.ARCHIVE_RANK_JUMPS !== "0" && !filteredMode && sort === "created_at"
+    const rankRequested = !runsOnly && url.searchParams.get("jump") === "1" && !cursor && requestedPage > QUICK_PAGE_COUNT;
+    const rankEligible = !runsOnly && context.env.ARCHIVE_RANK_JUMPS !== "0" && !filteredMode && sort === "created_at"
       && [20, 30, 50, 100].includes(pageSize);
     if (rankRequested && !rankEligible) {
       return rankUnavailable();
     }
     const bypassCache = context.request.headers.get("x-tc-refresh") === "1" ||
       /(?:no-cache|no-store)/i.test(context.request.headers.get("cache-control") || "");
-    // The last button always resolves the current end, but can share run history.
+    // The last button always resolves the current end, but can share metadata.
     const liveEnd = !cursor && !filteredMode && requestedPage === maxPage;
     const cacheable = !rankRequested && !liveEnd && !bypassCache;
     const metadataCache = bypassCache ? null : globalThis.caches?.default;
     const edgeCache = cacheable ? metadataCache : null;
-    const cacheKey = buildCacheKey(url, {
-      target,
-      pageSize,
-      requestedPage: cursor?.page ?? (filteredMode ? 1 : requestedPage),
-      query,
-      minUpvotes,
-      minComments,
-      subject,
-      topicId,
-      sort,
-      excludedArchives,
-      cursor: rawCursor,
-    });
+    const cacheKey = runsOnly
+      ? new Request(new URL(`/api/archive?format=runs-v1&target=${encodeURIComponent(target)}`, url.origin))
+      : buildCacheKey(url, {
+        target,
+        pageSize,
+        requestedPage: cursor?.page ?? (filteredMode ? 1 : requestedPage),
+        query,
+        minUpvotes,
+        minComments,
+        subject,
+        topicId,
+        sort,
+        excludedArchives,
+        cursor: rawCursor,
+      });
     usage.cache = cacheable ? "miss" : "bypass";
     if (edgeCache) {
       const cached = await matchPublicCache(edgeCache, cacheKey);
@@ -783,6 +872,21 @@ export async function onRequestGet(context) {
     }
 
     const db = meteredDatabase(context.env.DB, usage);
+    if (runsOnly) {
+      // Keep the public-target check and history in the same DB snapshot.
+      const runs = recentRunsStatement(db, target);
+      const [catalog, result] = allArchives
+        ? [null, await runs.all()]
+        : await db.batch([
+          db.prepare("SELECT archive_key FROM archives WHERE archive_key = ? AND is_public = 1").bind(target),
+          runs,
+        ]);
+      if (catalog && !catalog.results.length) return jsonResponse({ error: "Unknown archive target." }, 400);
+      const response = jsonResponse({ target, runs: publicRuns(result.results) }, 200, cacheable);
+      response.headers.set("x-tc-cache", usage.cache);
+      if (edgeCache) await storePublicCache(edgeCache, cacheKey, response.clone(), context);
+      return response;
+    }
     const statsStatement = db
       .prepare(
         `
@@ -847,7 +951,7 @@ export async function onRequestGet(context) {
     // comes from the fresh stats lookup, so a changed public archive set cannot
     // reuse metadata from an earlier visibility configuration.
     const metadataUrl = new URL("/api/archive-metadata", url.origin);
-    metadataUrl.searchParams.set("format", "public-v1");
+    metadataUrl.searchParams.set("format", listOnly ? "list-v1" : "public-v1");
     metadataUrl.searchParams.set("target", target);
     metadataUrl.searchParams.set("catalog", JSON.stringify(publicStatsRows.map(row =>
       [row.archive_key, row.content_kind]).sort((a, b) => a[0].localeCompare(b[0]))));
@@ -885,9 +989,8 @@ export async function onRequestGet(context) {
           SELECT sources.source_key, sources.archive_key, sources.site_name,
                  sources.board_name, sources.board_url, sources.min_upvotes,
                  sources.min_comments, sources.updated_at
-          FROM sources
-          INNER JOIN archives AS source_archive
-            ON source_archive.archive_key = sources.archive_key
+          FROM archives AS source_archive
+          CROSS JOIN sources ON sources.archive_key = source_archive.archive_key
           WHERE source_archive.is_public = 1
           ORDER BY source_archive.display_order ASC, sources.source_key ASC
           `
@@ -903,76 +1006,8 @@ export async function onRequestGet(context) {
             `
           )
           .bind(target);
-    // If all ten newest runs are public, no older run can qualify.
-    // Otherwise retain the bounded per-source lookup for sparse visibility.
-    const runsStatement = allArchives
-      ? db.prepare(`
-          WITH newest AS MATERIALIZED (
-            SELECT id, source_key FROM crawl_runs ORDER BY id DESC LIMIT 10
-          ), visible AS MATERIALIZED (
-            SELECT newest.id FROM newest
-            CROSS JOIN sources ON sources.source_key = newest.source_key
-            CROSS JOIN archives ON archives.archive_key = sources.archive_key
-            WHERE archives.is_public = 1
-          ), complete AS MATERIALIZED (
-            SELECT EXISTS (SELECT 1 FROM visible LIMIT 1 OFFSET 9) AS ok
-          ), recent_ids AS (
-            SELECT id FROM visible WHERE (SELECT ok FROM complete)
-            UNION ALL
-            SELECT CAST(ids.value AS INTEGER) AS id FROM sources
-            JOIN archives ON archives.archive_key = sources.archive_key AND archives.is_public = 1
-            CROSS JOIN json_each((
-              SELECT json_group_array(id) FROM (
-                SELECT id FROM crawl_runs INDEXED BY idx_crawl_runs_source_id
-                WHERE source_key = sources.source_key ORDER BY id DESC LIMIT 10
-              )
-            )) AS ids
-            WHERE NOT (SELECT ok FROM complete)
-            ORDER BY id DESC LIMIT 10
-          )
-          SELECT runs.source_key, sources.site_name, sources.board_name,
-                 runs.run_type, runs.status, runs.scanned_pages, runs.scanned_posts, runs.matched_posts,
-                 runs.started_at, runs.finished_at,
-                 CASE WHEN runs.status IN ('failed', 'blocked')
-                           AND TRIM(COALESCE(runs.error_message, '')) <> ''
-                      THEN 1 ELSE 0 END AS had_error
-          FROM recent_ids CROSS JOIN crawl_runs AS runs ON runs.id = recent_ids.id
-          CROSS JOIN sources ON sources.source_key = runs.source_key
-          ORDER BY runs.id DESC
-        `)
-      : db
-          .prepare(
-            `
-            WITH archive_sources AS (
-              SELECT source_key, site_name, board_name
-              FROM sources
-              WHERE archive_key = ?
-            )
-            SELECT runs.source_key, sources.site_name, sources.board_name,
-                   runs.run_type, runs.status, runs.scanned_pages, runs.scanned_posts,
-                   runs.matched_posts, runs.started_at, runs.finished_at,
-                   CASE
-                     WHEN runs.status IN ('failed', 'blocked')
-                      AND runs.error_message IS NOT NULL
-                      AND TRIM(runs.error_message) <> ''
-                     THEN 1
-                     ELSE 0
-                   END AS had_error
-            FROM archive_sources AS sources
-            INNER JOIN crawl_runs AS runs
-              ON runs.id IN (
-                SELECT source_runs.id
-                FROM crawl_runs AS source_runs
-                WHERE source_runs.source_key = sources.source_key
-                ORDER BY source_runs.id DESC
-                LIMIT 10
-              )
-            ORDER BY runs.id DESC
-            LIMIT 10
-            `
-          )
-          .bind(target);
-    const batchStatements = cachedMetadata ? [] : [sourceStatement, runsStatement];
+    const batchStatements = cachedMetadata ? [] : [sourceStatement];
+    if (!cachedMetadata && !listOnly) batchStatements.push(recentRunsStatement(db, target));
     let selectedTopicIndex = -1;
     let topicLatestIndex = -1;
     if (communityArchive && topicId > 0) {
@@ -1032,23 +1067,33 @@ export async function onRequestGet(context) {
       const candidateArchives = allArchives ? relevantStatsRows.map((row) => row.archive_key) : [target];
       const candidateQueries = candidateArchives.map((archiveKey) => {
         candidateBindings.push(archiveKey, ...cursorBoundary.bindings, archiveKey);
-        return `SELECT * FROM posts
+        return `SELECT ${filteredMode ? "*" : columns} FROM posts
           WHERE posts.status = 'active' AND posts.archive_key = ?
           ${cursorBoundary.sql ? `AND ${cursorBoundary.sql}` : ""}
           AND EXISTS (SELECT 1 FROM archives WHERE archive_key = ? AND is_public = 1)`;
       });
       const candidateSql = candidateQueries.length
         ? candidateQueries.join(" UNION ALL ")
-        : "SELECT * FROM posts WHERE 0";
-      batchStatements.push(db.prepare(`
-        WITH candidates AS MATERIALIZED (
+        : `SELECT ${filteredMode ? "*" : columns} FROM posts WHERE 0`;
+      // With no post filters, merge the ordered index streams directly. The
+      // materialized window is only needed to bound sparse filter evaluation.
+      const order = buildOrderClause(sort, direction, filteredMode ? "id" : "cursor_id");
+      if (!filteredMode) {
+        batchStatements.push(db.prepare(`
           ${candidateSql}
-          ORDER BY ${buildOrderClause(sort, direction)} LIMIT ${candidateLimit}
-        )
-        SELECT ${columns}, CASE WHEN ${filter.sql} THEN 1 ELSE 0 END AS matches_filter
-        FROM candidates AS posts
-        ORDER BY ${buildOrderClause(sort, direction)}
-      `).bind(...candidateBindings, ...filter.bindings));
+          ORDER BY ${order} LIMIT ${candidateLimit}
+        `).bind(...candidateBindings));
+      } else {
+        batchStatements.push(db.prepare(`
+          WITH candidates AS MATERIALIZED (
+            ${candidateSql}
+            ORDER BY ${order} LIMIT ${candidateLimit}
+          )
+          SELECT ${columns}, CASE WHEN ${filter.sql} THEN 1 ELSE 0 END AS matches_filter
+          FROM candidates AS posts
+          ORDER BY ${order}
+        `).bind(...candidateBindings, ...filter.bindings));
+      }
     } else {
       batchStatements.push(db.prepare(`
         SELECT ${columns} FROM posts WHERE archive_key = ? AND status = 'active'
@@ -1085,14 +1130,7 @@ export async function onRequestGet(context) {
     if (!cachedMetadata && communityArchive && !topicTrends) {
       topicTrends = await loadLegacyTopicTrends(db, target);
     }
-    const runs = cachedMetadata?.runs ?? (runResult.results ?? []).map(
-      ({ had_error: hadError, error_message: _discardedError, ...run }) => ({
-        ...run,
-        error_message: Number(hadError)
-          ? "수집 처리 중 오류가 발생했습니다."
-          : null,
-      })
-    );
+    const runs = listOnly ? [] : cachedMetadata?.runs ?? publicRuns(runResult.results);
     if (!cachedMetadata && metadataCache) {
       const metadata = { sources, runs, topic_trends: topicTrends, expires_at: Date.now() + 120_000 };
       await storePublicCache(metadataCache, metadataKey, jsonResponse(metadata), context);
@@ -1148,7 +1186,7 @@ export async function onRequestGet(context) {
         latest_seen_at: statsSummary.latestSeenAt,
         stats_version: statsSummary.statsVersion,
         exported_posts: posts.length,
-        recent_runs: runs.length,
+        recent_runs: listOnly ? null : runs.length,
       },
       pagination: {
         mode: sequentialMode ? "sequential" : "numbered",
@@ -1165,7 +1203,7 @@ export async function onRequestGet(context) {
         previous_cursor: previousCursor,
         next_cursor: nextCursor,
       },
-      runs,
+      ...(listOnly ? { runs_deferred: true } : { runs }),
       posts,
     }, 200, cacheable);
     response.headers.set("x-tc-cache", usage.cache);

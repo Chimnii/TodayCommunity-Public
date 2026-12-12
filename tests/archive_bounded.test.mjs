@@ -380,6 +380,72 @@ test("metadata is reused across pages and sorts, expires without extending respo
   } finally { globalThis.caches = original; data.sqlite.close(); }
 });
 
+test("list skips history and duplicate scans, runs stay public and separate from full responses", async () => {
+  const data = fixture(1200);
+  const original = globalThis.caches;
+  const stored = new Map();
+  globalThis.caches = { default: {
+    async match(key) { return stored.get(key.url)?.clone(); },
+    async put(key, value) { stored.set(key.url, value.clone()); },
+  } };
+  try {
+    data.sqlite.exec(`
+      INSERT INTO crawl_runs(source_key,run_type,status,started_at,error_message)
+      VALUES ('fixture','hot','failed','2026-12-13','internal error detail');
+    `);
+    for (const target of ["all", "dcinside-singularity"]) {
+      const params = "target=" + target;
+      const before = data.queries.length;
+      const list = (await request(data, params + "&view=list")).body;
+      assert.equal(list.runs_deferred, true);
+      assert.equal(list.runs, undefined);
+      assert.equal(list.summary.recent_runs, null);
+      const queries = data.queries.slice(before);
+      assert.ok(queries.every(q => !q.sql.includes("crawl_runs")));
+      const posts = queries.find(q => q.sql.includes("id AS cursor_id"));
+      assert.equal(posts.rows, 31);
+      assert.doesNotMatch(posts.sql, /MATERIALIZED/);
+      const plan = data.sqlite.prepare("EXPLAIN QUERY PLAN " + posts.sql).all(...posts.values);
+      assert.ok(plan.every(row => !/TEMP B-TREE|SCAN posts/.test(row.detail)));
+      const historyStart = data.queries.length;
+      const history = (await request(data, params + "&view=runs")).body;
+      assert.ok(data.queries.slice(historyStart).every(q => !/FROM posts|archive_stats/.test(q.sql)));
+      assert.equal(history.runs.length, 1);
+      assert.equal(JSON.stringify(history).includes("internal error detail"), false);
+      const full = (await request(data, params)).body;
+      assert.deepEqual(history.runs, full.runs);
+      assert.deepEqual(list.posts, full.posts);
+      assert.deepEqual(list.pagination, full.pagination);
+      for (const view of ["runs", "list"]) {
+        const repeat = await request(data, params + "&view=" + view);
+        assert.equal(repeat.response.headers.get("x-tc-cache"), "hit");
+        assert.deepEqual(repeat.body, view === "runs" ? history : list);
+      }
+    }
+    data.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=1200");
+    const fresh = await request(data, "view=list", { "x-tc-refresh": "1" });
+    assert.equal(fresh.body.posts[0].post_id, 1199);
+    assert.equal(fresh.response.headers.get("cache-control"), "no-store");
+    // Simulate a later visit after both edge entries have expired.
+    stored.clear();
+    data.sqlite.exec(`
+      INSERT INTO posts (id, source_key, archive_key, external_post_id, canonical_post_key,
+        title, post_url, created_at, created_at_raw, fetched_at, first_seen_at, last_seen_at, qualifies_by)
+      SELECT 1201, source_key, archive_key, '1201', '1201', 'new', post_url, '2026-12-13T00:00:00Z',
+             created_at_raw, fetched_at, first_seen_at, last_seen_at, qualifies_by FROM posts WHERE id=1;
+    `);
+    const later = (await request(data, "view=list")).body;
+    assert.equal(later.posts[0].post_id, 1201);
+    assert.ok(later.posts.every(row => row.post_id !== 1200));
+    const next = (await request(data, "view=list&cursor=" + later.pagination.next_cursor)).body;
+    assert.deepEqual(next.posts, (await request(data, "view=list&page=2")).body.posts);
+    data.sqlite.exec("UPDATE archives SET is_public=0 WHERE archive_key='dcinside-singularity'");
+    assert.deepEqual((await request(data, "view=runs&target=all")).body.runs, []);
+    const denied = await onRequestGet({ request: new Request("https://example.com/api/archive?view=runs"), env: { DB: data.db } });
+    assert.equal(denied.status, 400);
+  } finally { globalThis.caches = original; data.sqlite.close(); }
+});
+
 test("ranked cache checks live membership, catalog, mode, refresh and expiry before reuse", async () => {
   const data = fixture(240);
   const stored = new Map();

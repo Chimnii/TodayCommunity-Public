@@ -60,8 +60,7 @@ class MockStatement {
       return { results: this.database.archives };
     }
     if (
-      this.sql.includes("FROM sources") &&
-      !this.sql.includes("JOIN sources") &&
+      (this.sql.includes("FROM sources") || this.sql.includes("FROM archives AS source_archive")) &&
       !this.sql.includes("FROM crawl_runs")
     ) {
       return {
@@ -342,7 +341,7 @@ test("defaults to the first 30 globally counted posts and preserves recent runs"
   assert.match(runCall.sql, /WHEN runs\.status IN \('failed', 'blocked'\)/);
   assert.match(runCall.sql, /AND TRIM\(runs\.error_message\) <> ''/);
   assert.match(runCall.sql, /END AS had_error/);
-  assert.deepEqual(runCall.values, ["dcinside-singularity"]);
+  assert.deepEqual(runCall.values, ["dcinside-singularity", "dcinside-singularity"]);
 });
 
 test("returns only a generic public marker for internal crawl errors", async () => {
@@ -807,8 +806,8 @@ test("combines every public archive in the virtual all target", async () => {
   assert.equal(body.posts[1].feedback_key, gameNewsKey);
   assert.equal(database.calls.filter((call) => call.method === "first").length, 0);
 
-  const sourceCall = findCall(database, "FROM sources", "batch");
-  assert.match(sourceCall.sql, /INNER JOIN archives AS source_archive/);
+  const sourceCall = findCall(database, "FROM archives AS source_archive", "batch");
+  assert.match(sourceCall.sql, /CROSS JOIN sources/);
   assert.match(sourceCall.sql, /source_archive\.is_public = 1/);
   assert.deepEqual(sourceCall.values, []);
 

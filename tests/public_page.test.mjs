@@ -74,6 +74,11 @@ export default {
       if (request.headers.has("x-test-ai-literal-markup")) Object.assign(payload.posts[0], ${JSON.stringify(literalAiPost)});
       const headers = {"content-type": "application/json"};
       if (!request.headers.has("x-test-legacy-cache")) headers["x-tc-expires-at"] = String(Date.now() + 4000);
+      if (request.headers.has("x-test-live")) {
+        headers["x-tc-cache"] = "bypass";
+        headers["cache-control"] = "no-store";
+        headers["x-tc-expires-at"] = String(Date.now());
+      }
       if (request.headers.has("x-test-expired")) headers["x-tc-expires-at"] = String(Date.now() - 1000);
       return new Response(JSON.stringify(payload), {headers});
     });
@@ -134,7 +139,7 @@ test("public archives have distinct titles, descriptions and canonical URLs", as
     assert.equal(seed.version, 1);
     assert.equal(seed.payload.target, target);
     const sort = target === "ai-practice" ? "first_published_at" : "created_at";
-    assert.equal(seed.api_url, `/api/archive?target=${target}&page=1&page_size=30&min_upvotes=0&min_comments=0&sort=${sort}`);
+    assert.equal(seed.api_url, `/api/archive?target=${target}&page=1&page_size=30&min_upvotes=0&min_comments=0&sort=${sort}&view=list`);
     assert.match(html, target === "ai-practice" ? /개 저장 · 새로 추가된 순/ : /개 저장 · 최신순/);
     if (target === "ai-practice") {
       assert.match(html, /<option value="first_published_at" selected="">새로 추가된 순<\/option>/);
@@ -261,6 +266,10 @@ test("bootstrap expiry never exceeds the existing API cache lifetime and refresh
   assert.equal(response.headers.get("x-test-api-refresh"), "1");
   const seed = bootstrap(html);
   assert.ok(seed.expires_at >= started && seed.expires_at <= Date.now() + 4000);
+  const live = await page("/", { "x-test-live": "1", "cache-control": "no-cache" });
+  const liveSeed = bootstrap(live.html);
+  assert.equal(live.response.headers.get("cache-control"), "private, no-store");
+  assert.ok(liveSeed.expires_at > Date.now() && liveSeed.expires_at <= Date.now() + 15000);
   const expired = await page("/", { "x-test-expired": "1" });
   assert.ok(bootstrap(expired.html).expires_at < Date.now());
   const legacy = await page("/", { "x-test-legacy-cache": "1" });

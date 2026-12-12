@@ -152,7 +152,7 @@ function renderPosts(payload, page) {
 }
 
 function basicApiUrl(target) {
-  return `/api/archive?${new URLSearchParams({ target, page: "1", page_size: "30", min_upvotes: "0", min_comments: "0", sort: target === "ai-practice" ? "first_published_at" : "created_at" })}`;
+  return `/api/archive?${new URLSearchParams({ target, page: "1", page_size: "30", min_upvotes: "0", min_comments: "0", sort: target === "ai-practice" ? "first_published_at" : "created_at", view: "list" })}`;
 }
 
 function renderTopics(trends) {
@@ -196,10 +196,15 @@ export async function renderPublicPage(context, loadArchive) {
       payload = await response.json();
       if (payload?.target !== page.target || !Array.isArray(payload.posts) || payload.posts.length > 30) throw new Error("Invalid public archive response");
       const expires = Number(response.headers.get("x-tc-expires-at"));
+      // A forced reload just paid for a live D1 read. Hand it to this private
+      // document once, without a second network request or a shared cache write.
+      const live = response.headers.get("x-tc-cache") === "bypass"
+        && response.headers.get("cache-control") === "no-store";
       // Old edge entries without this header are rendered, but never reused by
       // the browser. No new cache layer may extend the existing 120-second TTL.
-      bootstrap = { version: 1, api_url: apiUrl, payload,
-        expires_at: Number.isFinite(expires) && expires > 0 ? Math.min(Date.now() + 15_000, expires) : 0 };
+      const handoffLimit = Date.now() + 15_000;
+      const cachedUntil = Number.isFinite(expires) && expires > 0 ? Math.min(handoffLimit, expires) : 0;
+      bootstrap = { version: 1, api_url: apiUrl, payload, expires_at: live ? handoffLimit : cachedUntil };
     } catch {
       payload = null;
       page.status = 503;

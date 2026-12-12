@@ -458,6 +458,8 @@ function markArchiveChanged() {
 }
 
 async function loadArchive() {
+  if (elements.runsDrawer.open) elements.runsDrawer.close();
+  runsController?.abort();
   if (state.activeRequest) {
     state.activeRequest.abort();
   }
@@ -587,6 +589,7 @@ function buildApiUrl({ page = state.page, cursor = state.cursor } = {}) {
     min_upvotes: String(state.minUpvotes),
     min_comments: String(state.minComments),
     sort: state.sortBy,
+    view: "list",
   });
 
   if (state.search) {
@@ -1144,7 +1147,6 @@ function render() {
   renderSummary(view);
   renderTopicPanel();
   renderNotice();
-  renderRuns();
   renderPosts(view.posts);
   if (state.target === "game-news" && state.feedbackSession?.capabilities?.rate) {
     void loadFeedbackState(view.posts);
@@ -1410,8 +1412,8 @@ function renderSummary(view) {
     summary.latest_seen_at || findLatestSeenAt(state.archive?.posts)
   );
 
-  const runs = Array.isArray(state.archive?.runs) ? state.archive.runs : [];
-  elements.runCount.textContent = numberFormatter.format(runs.length);
+  elements.runCount.hidden = !Array.isArray(state.archive?.runs);
+  elements.runCount.textContent = numberFormatter.format(state.archive?.runs?.length ?? 0);
 }
 
 function renderTopicPanel() {
@@ -1602,8 +1604,7 @@ function renderNotice() {
   elements.dataNotice.textContent = "";
 }
 
-function renderRuns() {
-  const runs = Array.isArray(state.archive?.runs) ? state.archive.runs : [];
+function renderRuns(runs) {
   elements.runs.replaceChildren();
 
   if (runs.length === 0) {
@@ -3051,6 +3052,8 @@ function bindEvents() {
     }
   });
   elements.runsDrawer.addEventListener("close", () => {
+    if (elements.runsDrawer.open) return;
+    runsController?.abort();
     elements.runsOpen.setAttribute("aria-expanded", "false");
     elements.runsOpen.focus();
   });
@@ -3235,11 +3238,43 @@ function resetFilters() {
   }
 }
 
-function openRunsDrawer() {
-  if (typeof elements.runsDrawer.showModal === "function") {
-    elements.runsDrawer.showModal();
-    elements.runsOpen.setAttribute("aria-expanded", "true");
-    elements.runsClose.focus();
+let runsController = null;
+
+async function openRunsDrawer() {
+  if (typeof elements.runsDrawer.showModal !== "function" || state.target === FAVORITES_TARGET) return;
+  elements.runsDrawer.showModal();
+  elements.runsOpen.setAttribute("aria-expanded", "true");
+  elements.runsClose.focus();
+  const target = state.target;
+  const archive = state.archive;
+  if (archive?.target === target && !archive.runs_deferred && Array.isArray(archive.runs)) {
+    renderRuns(archive.runs);
+    return;
+  }
+  runsController?.abort();
+  const controller = new AbortController();
+  runsController = controller;
+  elements.runs.textContent = "수집 기록을 불러오는 중입니다.";
+  try {
+    const refresh = archiveCacheBypassActive();
+    const response = await fetch(`/api/archive?target=${encodeURIComponent(target)}&view=runs`, {
+      signal: controller.signal,
+      cache: refresh ? "no-store" : "default",
+      headers: refresh ? { "x-tc-refresh": "1" } : {},
+    });
+    if (!response.ok) throw new Error("Collection history unavailable");
+    const payload = await response.json();
+    if (controller.signal.aborted || target !== state.target) return;
+    if (payload.target !== target || !Array.isArray(payload.runs)) throw new Error("Invalid collection history");
+    renderRuns(payload.runs);
+    elements.runCount.hidden = false;
+    elements.runCount.textContent = numberFormatter.format(payload.runs.length);
+  } catch {
+    if (!controller.signal.aborted && target === state.target) {
+      elements.runs.textContent = "수집 기록을 불러오지 못했습니다. 창을 닫고 다시 열어 주세요.";
+    }
+  } finally {
+    if (runsController === controller) runsController = null;
   }
 }
 
@@ -3747,6 +3782,7 @@ function syncStateToUrl({ replace = true } = {}) {
 }
 
 function renderLoadingState() {
+  elements.runCount.hidden = true;
   applyContentKindMode();
   renderArchiveTabs();
   renderArchiveFilterControls();

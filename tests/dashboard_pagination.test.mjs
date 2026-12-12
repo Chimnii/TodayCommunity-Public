@@ -130,7 +130,7 @@ test("last-page navigation resolves the live end and saves a durable numbered UR
 function publicBootstrap(overrides = {}) {
   return {
     version: 1,
-    api_url: "/api/archive?target=dcinside-singularity&page=1&page_size=30&min_upvotes=0&min_comments=0&sort=created_at",
+    api_url: "/api/archive?target=dcinside-singularity&page=1&page_size=30&min_upvotes=0&min_comments=0&sort=created_at&view=list",
     expires_at: 10_000,
     payload: { target: "dcinside-singularity", posts: [{ title: "server-rendered post" }], pagination: { page: 1 } },
     ...overrides,
@@ -148,7 +148,7 @@ test("fresh matching public bootstrap renders once without an empty loading stat
 });
 
 test("AI hydration reuses only first-publication bootstrap and selects the same default after tab/reset actions", async () => {
-  const apiUrl = "/api/archive?target=ai-practice&page=1&page_size=30&min_upvotes=0&min_comments=0&sort=first_published_at";
+  const apiUrl = "/api/archive?target=ai-practice&page=1&page_size=30&min_upvotes=0&min_comments=0&sort=first_published_at&view=list";
   for (const old of [false, true]) {
     const bootstrap = publicBootstrap({ api_url: old ? apiUrl.replace("first_published_at", "created_at") : apiUrl,
       payload: { target: "ai-practice", posts: [{ title: "AI result" }], pagination: { page: 1 } } });
