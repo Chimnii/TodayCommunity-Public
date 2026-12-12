@@ -16,10 +16,47 @@ function reply(body, status, cookies = []) {
   return new Response(JSON.stringify(body), { status, headers });
 }
 
+const usageKeys = ["rows_read", "rows_written", "runs"];
+
+function usageDays(hourly, lanes, hour) {
+  const today = Math.floor(hour / 24);
+  const days = Array.from({ length: 8 }, (_, i) => ({
+    utc_day: new Date((today - i) * 86400000).toISOString().slice(0, 10),
+    hours: 0, rows_read: 0, rows_written: 0, runs: 0, jobs: [],
+  }));
+  for (const item of hourly) {
+    const day = days[today - Math.floor(item.hour_utc / 24)];
+    if (!day || item.hour_utc > hour) continue;
+    day.hours++;
+    for (const key of usageKeys) day[key] += Number(item[key]);
+  }
+  // The old writer only recorded totals. Surface incomplete coverage rather
+  // than distributing historical costs to guessed clients.
+  for (const { lane, states } of lanes) {
+    if (!["dc", "finalize", "fm", "ai", "curation", "game"].includes(lane)) continue;
+    for (const job of lane === "game" ? ["game", "topics"] : [lane]) {
+      for (const [i, day] of days.entries()) {
+        const entry = states._usage?.[job]?.[`d${(today - i) % 8}`];
+        if (!Array.isArray(entry) || entry.length !== 4 || entry[0] !== day.utc_day) continue;
+        const [, rows_read, rows_written, runs] = entry;
+        if (![rows_read, rows_written, runs].every(n => Number.isSafeInteger(n) && n >= 0) || !runs) continue;
+        day.jobs.push({ job, rows_read, rows_written, runs });
+      }
+    }
+  }
+  for (const day of days) {
+    day.jobs.sort((a, b) => b.rows_written - a.rows_written || b.rows_read - a.rows_read);
+    day.attributed = day.hours > 0 && usageKeys.every(key =>
+      day[key] === day.jobs.reduce((n, job) => n + job[key], 0));
+  }
+  return days;
+}
+
 function clocks(row) {
-  const states = JSON.parse(row.state_json);
+  const { states } = row;
   const events = [];
   for (const [source, event] of Object.entries(states)) {
+    if (source === "_usage") continue;
     if (!/^[a-z0-9_-]{1,64}$/u.test(source) || !["success", "failure", "critical", "deferred", "partial"].includes(event?.status)) continue;
     const progress = {};
     if (row.lane === "ai" && source === "history" &&
@@ -135,14 +172,14 @@ export async function onRequest(context) {
     const now = Date.now();
     const utcDay = new Date(now).toISOString().slice(0, 10);
     const hour = Math.floor(now / 3600000);
-    const usage = { rows_read: 0, rows_written: 0, runs: 0 };
+    const parsed = lanes.map(row => ({ ...row, states: JSON.parse(row.state_json) }));
+    const usage_days = usageDays(hourly, parsed, hour);
+    const { rows_read, rows_written, runs } = usage_days[0];
+    const usage = { rows_read, rows_written, runs };
     let baseline = null;
     let previous = null;
     for (const item of hourly) {
       if (item.hour_utc > hour || item.hour_utc <= hour - 192) continue;
-      if (item.sampled_at.slice(0, 10) === utcDay) {
-        for (const key of Object.keys(usage)) usage[key] += Number(item[key]);
-      }
       if (item.size_bytes > 0) {
         // A large one-off reduction would otherwise mask growth for eight days.
         if (!baseline || previous - item.size_bytes >= 1_000_000) baseline = item;
@@ -157,7 +194,7 @@ export async function onRequest(context) {
     return reply({ as_of: new Date(now).toISOString(), utc_day: utcDay, limits,
       size_bytes: size > 0 ? size : null, trend, usage, account: account.filter(r =>
         r.utc_day <= utcDay && Date.parse(r.utc_day) >= Date.parse(utcDay) - 7 * 86400000),
-      rank: rank || null, lanes: lanes.map(clocks), dc, registration, history,
+      rank: rank || null, lanes: parsed.map(clocks), dc, registration, history, usage_days,
       ai: ai.map(attempts),
     }, 200, identity.cookies_to_clear);
   } catch (error) {

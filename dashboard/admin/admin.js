@@ -293,6 +293,35 @@ function opsTable(labels, data) {
   return table;
 }
 
+function usageHistory(days, limits) {
+  const detail = opsElement("details");
+  detail.append(opsElement("summary", "최근 8일 수집 사용량 · 일별·작업별"),
+    opsElement("p", "UTC 날짜를 열면 쓰기가 많은 작업부터 볼 수 있어요. 시간 수는 수집 기록이 남은 시간대 수입니다. 기록되지 않은 실행은 합계에서 빠집니다."));
+  for (const day of days) {
+    if (!day.hours) {
+      detail.append(opsElement("p", `${day.utc_day} · 기록 없음`));
+      continue;
+    }
+    const row = opsElement("details");
+    const warning = day.rows_read >= limits.rows_read * 0.8 || day.rows_written >= limits.rows_written * 0.8;
+    const title = opsElement("summary", `${day.utc_day} · ${day.hours}/24시간 · ${number(day.runs)}회`);
+    const totals = opsElement("span", "", warning ? "ops-sample ops-cost ops-warning" : "ops-sample ops-cost");
+    totals.append(opsElement("span", `읽기 ${percent(day.rows_read, limits.rows_read)}`),
+      opsElement("span", `쓰기 ${percent(day.rows_written, limits.rows_written)}`));
+    title.append(totals);
+    row.append(title);
+    if (day.jobs.length) {
+      const names = { ...laneNames, topics: "토픽 분류", ai: "AI 실전·기록 보관" };
+      row.append(opsTable(["작업", "기록", "읽기", "쓰기"], day.jobs.map(job => [
+        names[job.job], `${number(job.runs)}회`, `${number(job.rows_read)}행`, `${number(job.rows_written)}행`,
+      ])));
+    }
+    if (!day.attributed) row.append(opsElement("p", "작업별 기록이 일부 없어요. 이 날짜는 위 일별 합계를 기준으로 봐 주세요."));
+    detail.append(row);
+  }
+  return detail;
+}
+
 function renderOperations(report) {
   const { size_bytes: size, usage, limits, rank, trend, registration } = report;
   const root = elements.operations;
@@ -327,6 +356,7 @@ function renderOperations(report) {
   detail.append(opsElement("p", "계정 사용량은 운영자가 확인한 시점의 값이며 집계 지연이 있습니다. 위 수집 사용량을 더하지 마세요."));
   root.replaceChildren(overview, opsElement("p", storage + period + estimate),
     opsElement("p", `${report.utc_day} UTC · 수집 ${usage.runs}회 종료 기준 · 한국 오전 9시 초기화. 화면 조회, 통계 저장, 수동 작업, 기록이 누락된 실행은 제외됩니다.`), detail);
+  if (report.usage_days?.length) root.append(usageHistory(report.usage_days, limits));
   const info = rank ? `목차 ${rank.mode === "public" ? "사용 중" : "점검 중"} · ${rank.groups_count}묶음 · 정비 대기 ${rank.waiting}` : "목차 기록 없음";
   root.append(opsElement("h3", "최종 검사와 선별 대기"), opsElement("p", info));
   const jobs = new Map(report.lanes.map(item => [item.lane, item]));

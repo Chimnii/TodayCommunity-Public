@@ -62,6 +62,26 @@ class OperationsTest(unittest.TestCase):
         self.assertEqual(self.state('game')['inven']['problem_at'], '2026-12-12T23:55:00Z')
         self.assertEqual(self.state('game')['inven']['success_at'], '2026-12-12T23:59:00Z')
 
+    def test_daily_cost_rotation_tracks_late_clients_without_rewinding_health(self):
+        self.add(5)
+        self.add(0, 'game', {'status': 'failed'})
+        self.add(6, 'topics')
+        self.add(10)
+        state = self.state('game')
+        self.assertEqual(state['pipeline']['status'], 'success')
+        self.assertEqual(sorted(state['_usage']['game'].values()),
+                         [['2026-12-12', 446, 42, 2], ['2026-12-13', 223, 21, 1]])
+        self.assertEqual(list(state['_usage']['topics'].values()), [['2026-12-12', 223, 21, 1]])
+        for day in range(2, 10):
+            self.add(day * 1440)
+        self.add(0)
+        costs = sorted(self.state('game')['_usage']['game'].values())
+        self.assertEqual(len(costs), 8)
+        self.assertEqual(costs[0], ['2026-12-14', 223, 21, 1])
+        self.assertEqual(costs[-1], ['2026-12-21', 223, 21, 1])
+        with self.assertRaises(ValueError):
+            self.add(1, 'game.d7')
+
     def test_ai_cooldown_and_partial_dc_are_independent(self):
         self.add(0, 'ai', {'status': 'partial', 'discovery': {'sources': [
             {'source': 'massgen', 'pages': [{'status': 'deferred'}]},
@@ -106,6 +126,7 @@ class OperationsTest(unittest.TestCase):
 
         sample(0, dict(status='success', rows_read=14, rows_written=3, reports=2, secret='private'))
         state = self.state('ai')
+        self.assertEqual(list(state['_usage']['ai'].values()), [['2026-12-12', 21, 7, 1]])
         self.assertEqual(state['history']['reports'], 2)
         self.assertNotIn('private', str(state))
         sample(1, dict(status='failure', reports=1700, rows_read=None, rows_written=-1))

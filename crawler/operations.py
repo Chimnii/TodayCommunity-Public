@@ -21,12 +21,22 @@ ON CONFLICT(slot) DO UPDATE SET
  runs=1+CASE WHEN hour_utc=excluded.hour_utc THEN runs ELSE 0 END,
  sampled_at=max(sampled_at,excluded.sampled_at)
 WHERE hour_utc<=excluded.hour_utc"""
+# Keep [UTC day, reads, writes, runs] in eight slots per client. These
+# counters share the health write. An out-of-order completion may add its
+# cost, but cannot rewind a source clock or replace a newer rotation.
 _LANE = """
-INSERT INTO operations_lanes(lane,sampled_at,state_json) VALUES (?,?,?)
+INSERT INTO operations_lanes(lane,sampled_at,state_json)
+VALUES (?1,?2,json_set(?3,?4,json_array(?5,?6,?7,1)))
 ON CONFLICT(lane) DO UPDATE SET
- sampled_at=excluded.sampled_at,
- state_json=json_patch(state_json,excluded.state_json)
-WHERE sampled_at<=excluded.sampled_at"""
+ sampled_at=max(sampled_at,excluded.sampled_at),
+ state_json=json_set(
+   CASE WHEN sampled_at<=excluded.sampled_at THEN json_patch(state_json,?3) ELSE state_json END,
+   ?4, json(CASE WHEN json_extract(state_json,?4||'[0]')=?5
+                 THEN json_array(?5,?6+json_extract(state_json,?4||'[1]'),
+                                     ?7+json_extract(state_json,?4||'[2]'),
+                                     1+json_extract(state_json,?4||'[3]'))
+                 ELSE json_array(?5,?6,?7,1) END))
+WHERE coalesce(json_extract(state_json,?4||'[0]'),'')<=?5"""
 _ACCOUNT = """
 INSERT INTO operations_account(slot,utc_day,rows_read,rows_written,sampled_at) VALUES (?,?,?,?,?)
 ON CONFLICT(slot) DO UPDATE SET utc_day=excluded.utc_day, rows_read=excluded.rows_read,
@@ -102,8 +112,11 @@ def _state(result, lane, timestamp):
 
 
 def statements(lane, result, usage, size_bytes, now, *, history=None):
+    if lane not in (*_SOURCES, 'finalize', 'topics'):
+        raise ValueError('Unknown operations lane')
     hour = int(now.timestamp()) // 3600
     stamp = now.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    cost_path = f'$._usage.{lane}.d{(hour // 24) % 8}'
     if lane == 'topics':
         # Same hourly workflow, distinct D1 client. Only patch the topics
         # event. This step must never overwrite the news collector's health.
@@ -129,7 +142,8 @@ def statements(lane, result, usage, size_bytes, now, *, history=None):
             written += history['rows_written']
     return [
         (_HOURLY, [hour % 192, hour, size_bytes, read, written, stamp]),
-        (_LANE, [lane, stamp, json.dumps(state, separators=(',', ':'))]),
+        (_LANE, [lane, stamp, json.dumps(state, separators=(',', ':')),
+                 cost_path, stamp[:10], read, written]),
     ]
 
 

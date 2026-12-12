@@ -57,6 +57,9 @@ test("management fetches bounded metrics, suppresses late logout responses and h
   h.showManagement();
   const data = { size_bytes: 320000000, limits: { bytes: 500000000, rows_read: 5000000, rows_written: 100000 },
     usage: { rows_read: 3465, rows_written: 1200, runs: 3 },
+    usage_days: [{ utc_day: "2026-12-10", hours: 11, rows_read: 3465, rows_written: 1200, runs: 3,
+      jobs: [{ job: "topics", rows_read: 2712, rows_written: 36, runs: 1 }], attributed: false },
+      { utc_day: "2026-12-09", hours: 0 }],
     account: [{ utc_day: "2026-12-10", rows_read: 19350, rows_written: 87350, sampled_at: "2026-12-10T14:20:00Z" }],
     dc: [], registration: { entries: 6 },
     ai: [{ source_key: "ai-practice-hermes", name: "Hermes", last_status: "failed", recent: 51,
@@ -71,6 +74,8 @@ test("management fetches bounded metrics, suppresses late logout responses and h
   assert.match(textOf(h.elements.operations), /180\.00 MB/);
   assert.match(textOf(h.elements.operations), /Hermes 실패/);
   assert.match(textOf(h.elements.operations), /계정 전체.*87,350행/);
+  assert.match(textOf(h.elements.operations), /11\/24시간.*토픽 분류.*2,712행.*작업별 기록이 일부 없어요/);
+  assert.match(textOf(h.elements.operations), /2026-12-09 · 기록 없음/);
   assert.match(textOf(h.elements.operations), /재등장 대기/);
   assert.match(textOf(h.elements.operations), /표본으로 표시한 출처/);
   assert.match(textOf(h.elements.operations), /50\+/);

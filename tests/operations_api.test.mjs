@@ -78,6 +78,11 @@ test("admin snapshot reads bounded active ranges, separates UTC usage and preser
   assert.equal(response.headers.get("Cache-Control"), "private, no-store");
   const body = await response.json();
   assert.deepEqual(body.usage, { rows_read: 77, rows_written: 20, runs: 2 });
+  assert.equal(body.usage_days.length, 8);
+  assert.equal(body.usage_days[0].hours, 1);
+  assert.equal(body.usage_days[0].attributed, false);
+  assert.equal(body.usage_days[1].rows_read, 87);
+  assert.equal(body.usage_days[2].hours, 0);
   assert.equal(body.account[0].rows_read, 233);
   assert.equal(body.size_bytes, 320000000);
   assert.ok(Math.abs(body.trend.bytes_per_day - 2000000) < 1000);
@@ -136,6 +141,37 @@ test("old attempts wait for listing while fresh attempts, scheduled retries and 
   // The first 50 recent entries include one protected post. It must
   // consume a sample slot without counting as pending work.
   assert.equal(sampled.retry_ready + sampled.retry_waiting + sampled.retry_held, 52);
+});
+
+test("daily breakdowns use the original batch, separate topic bills and reject unknown or stale counters", async t => {
+  const db = database(t);
+  const now = Date.now(), hour = Math.floor(now / 3600000), day = Math.floor(hour / 24);
+  const stamp = new Date(now).toISOString();
+  const today = stamp.slice(0, 10);
+  const slot = `d${day % 8}`;
+  const addHour = db.sqlite.prepare("INSERT INTO operations_hourly VALUES (?,?,?,?,?,?,?)");
+  addHour.run(hour % 192, hour, 5, 115, 8, 4, stamp);
+  // The 192-hour ring may also retain a fraction of the previous (ninth) date.
+  if (hour % 24 < 23) {
+    addHour.run((hour - 191) % 192, hour - 191, 5, 991, 779, 4, new Date(now - 191 * 3600000).toISOString());
+  }
+  const addLane = (lane, usage) => db.sqlite.prepare("INSERT INTO operations_lanes VALUES(?,?,?)")
+    .run(lane, stamp, JSON.stringify({ _usage: { ...usage, status: "success" } }));
+  addLane("game", { topics: { [slot]: [today, 105, 2, 3] }, game: { [slot]: [today, 10, 6, 1] },
+    private: { [slot]: [today, 1, 1, 1] } });
+  addLane("ai", { ai: { [slot]: [today, "PRIVATE", 1, 2] } });
+  addLane("fm", { fm: { [slot]: ["2000-01-01", 5, 2, 1] } });
+  addLane("curation", { curation: { [slot]: [today, 0, -1, 1] } });
+  const report = await (await get(db)).json();
+  assert.equal(db.reads.length, 8);
+  assert.deepEqual(report.usage_days[0], {
+    utc_day: today, hours: 1, rows_read: 115, rows_written: 8, runs: 4, attributed: true, jobs: [
+      { job: "game", rows_read: 10, rows_written: 6, runs: 1 },
+      { job: "topics", rows_read: 105, rows_written: 2, runs: 3 },
+    ],
+  });
+  assert.ok(report.usage_days.slice(1).every(item => !item.hours && !item.jobs.length));
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE|_usage|private/u);
 });
 
 test("growth starts after a one-off storage reduction and preserves usage and aggregate-only maintenance", async t => {
