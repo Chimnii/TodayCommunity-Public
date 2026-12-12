@@ -1,4 +1,4 @@
-import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archiveTargetFromUrl } from "./archive-routes.js";
+import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archivePeriod, archiveTargetFromUrl } from "./archive-routes.js";
 import { browserStore, introPreference, readingHistory } from "./reading.js";
 
 const ORIGIN = "https://todaycommunity.chiment.kr";
@@ -128,6 +128,7 @@ const DEFAULT_STATE = Object.freeze({
   search: "",
   subject: "",
   material: "",
+  period: null,
   topicId: 0,
   minUpvotes: 0,
   minComments: 0,
@@ -262,6 +263,13 @@ const elements = {
   sortCommentsOption: document.querySelector('#sort-select option[value="comments"]'),
   pageSizeSelect: document.querySelector("#page-size-select"),
   filterForm: document.querySelector("#filter-form"),
+  periodFrom: document.querySelector("#period-from"),
+  periodTo: document.querySelector("#period-to"),
+  periodApply: document.querySelector("#period-apply"),
+  periodClear: document.querySelector("#period-clear"),
+  periodChip: document.querySelector("#period-chip"),
+  periodHint: document.querySelector("#period-hint"),
+  periodError: document.querySelector("#period-error"),
   archiveFilter: document.querySelector("#archive-filter"),
   archiveFilterOptions: document.querySelector("#archive-filter-options"),
   archiveFilterStatus: document.querySelector("#archive-filter-status"),
@@ -469,7 +477,7 @@ function filteredArchiveRequest() {
 
 function archiveFilterKey() {
   return JSON.stringify([state.target, state.pageSize, state.search, state.subject,
-    state.material, state.topicId, state.minUpvotes, state.minComments, state.sortBy, [...state.excludedArchiveKeys].sort()]);
+    state.material, state.period, state.topicId, state.minUpvotes, state.minComments, state.sortBy, [...state.excludedArchiveKeys].sort()]);
 }
 
 function prepareQuickPageCursors(bypassCache) {
@@ -708,6 +716,8 @@ function buildApiUrl({ page = state.page, cursor = state.cursor, seek = 0 } = {}
     params.set("subject", state.subject);
   }
   if (state.target === AI_PRACTICE_TARGET && state.material) params.set("material", state.material);
+  if (state.period?.from) params.set("from", state.period.from);
+  if (state.period?.to) params.set("to", state.period.to);
   if (state.topicId > 0) {
     params.set("topic", String(state.topicId));
   }
@@ -798,6 +808,7 @@ function hasActivePostFilters() {
     state.search ||
     state.subject ||
     state.material ||
+    state.period ||
     state.topicId > 0 ||
     state.minUpvotes > 0 ||
     state.minComments > 0
@@ -821,6 +832,7 @@ function defaultSortForTarget(target = state.target) {
 }
 
 function normalizeContentState() {
+  if (state.period) state.sortBy = defaultSortForTarget();
   if (state.target !== AI_PRACTICE_TARGET || !AI_MATERIALS.has(state.material)) state.material = "";
   if (state.target !== AI_PRACTICE_TARGET && state.sortBy === "first_published_at") {
     state.sortBy = "created_at";
@@ -843,12 +855,33 @@ function normalizeContentState() {
   state.topicId = 0;
 }
 
+function syncPeriodSummary() {
+  if (elements.periodChip) {
+    const period = state.period;
+    const ai = state.target === AI_PRACTICE_TARGET;
+    elements.sortSelect.disabled = Boolean(period);
+    elements.periodHint.textContent = ai
+      ? "한국시간 첫 공개일 기준 · 하루만 찾으려면 두 날짜를 같게 입력하세요."
+      : "기간을 적용하면 최신순으로 봅니다. 하루만 찾을 땐 두 날짜를 같게 입력하세요. (한국시간)";
+    elements.periodChip.hidden = !period;
+    if (period) {
+      const label = period.from === period.to ? period.from
+        : period.from && period.to ? `${period.from} ~ ${period.to}`
+        : period.from ? `${period.from}부터` : `${period.to}까지`;
+      elements.periodChip.textContent = `${label} ×`;
+      elements.periodChip.setAttribute("aria-label", `${label} 기간 해제`);
+      elements.sortSelect.value = defaultSortForTarget();
+    }
+  }
+}
+
 function syncAddedOrder() {
+  syncPeriodSummary();
   if (elements.aiMaterial) {
     elements.aiMaterial.hidden = state.target !== AI_PRACTICE_TARGET;
     if (!state.filtersEdited) elements.aiMaterial.value = state.material;
   }
-  const supported = state.target !== AI_PRACTICE_TARGET && state.target !== FAVORITES_TARGET;
+  const supported = !state.period && state.target !== AI_PRACTICE_TARGET && state.target !== FAVORITES_TARGET;
   if (elements.sortAddedOption) {
     elements.sortAddedOption.hidden = !supported;
     elements.sortAddedOption.disabled = !supported;
@@ -1365,6 +1398,12 @@ function getLocalViewModel() {
 
       if (state.subject && normalizeSubject(post.subject) !== state.subject) {
         return false;
+      }
+      if (state.period) {
+        const at = state.target === AI_PRACTICE_TARGET ? post.first_published_at : post.created_at;
+        if (!at || (state.period.start && at < state.period.start) || (state.period.end && at >= state.period.end)) {
+          return false;
+        }
       }
       if (state.target === AI_PRACTICE_TARGET && state.material) {
         if (state.material === "no-issues") {
@@ -3213,6 +3252,12 @@ function compareExternalId(left, right) {
 
 function bindEvents() {
   bindReadingControls();
+  elements.periodApply?.addEventListener("click", () => applyPeriod(false));
+  elements.periodClear?.addEventListener("click", () => applyPeriod(true));
+  elements.periodChip?.addEventListener("click", () => {
+    applyPeriod(true);
+    elements.filterToggle.focus({ preventScroll: true });
+  });
   elements.aiMaterial?.addEventListener("change", scheduleFilterUpdate);
   elements.addedOrder?.addEventListener("click", () => {
     elements.sortSelect.value = elements.sortSelect.value === "added" ? defaultSortForTarget() : "added";
@@ -3367,7 +3412,37 @@ function handleSearchCompositionEnd(event) {
   handleFilterControlUpdate(event);
 }
 
+// A range can take two date-picker changes. Only an explicit application
+// commits it, even when another filter is debouncing or identity is loading.
+let periodEditing = false;
+let pendingPeriod;
+
+function applyPeriod(clear) {
+  const { periodFrom: from, periodTo: to, periodError: error } = elements;
+  if (clear) from.value = to.value = "";
+  const value = archivePeriod(new URLSearchParams({ from: from.value, to: to.value }));
+  if (!from.validity.valid || !to.validity.valid || value === false) {
+    const reversed = from.value && to.value && from.value > to.value;
+    error.textContent = reversed ? "종료일은 시작일과 같거나 더 늦어야 합니다." : "입력한 날짜를 확인해 주세요.";
+    (reversed || from.validity.valid ? to : from).focus();
+    return;
+  }
+  error.textContent = "";
+  pendingPeriod = value;
+  periodEditing = true;
+  if (value) {
+    setFiltersExpanded(false);
+    elements.filterToggle.focus();
+  }
+  scheduleFilterUpdate();
+}
+
 function handleFilterControlUpdate(event) {
+  if (event.target && (event.target === elements.periodFrom || event.target === elements.periodTo)) {
+    periodEditing = true;
+    elements.periodError.textContent = "";
+    return;
+  }
   if (event.target?.matches?.("input[data-archive-filter-key]")) {
     state.pendingArchiveFilterSave = true;
   }
@@ -3386,6 +3461,8 @@ function setFiltersExpanded(expanded) {
 
 function cancelFilterUpdate() {
   window.clearTimeout(state.filterTimer);
+  pendingPeriod = undefined;
+  periodEditing = false;
   state.filtersEdited = false;
   state.pendingArchiveFilterSave = false;
 }
@@ -3394,6 +3471,11 @@ function commitFilterControls({ readExclusions = true } = {}) {
   const previousKey = archiveFilterKey();
   const previousCursor = state.cursor;
   state.filtersEdited = false;
+  if (pendingPeriod !== undefined) {
+    state.period = pendingPeriod;
+    pendingPeriod = undefined;
+    periodEditing = false;
+  }
   readStateFromControls({ readExclusions });
   syncAddedOrder();
   if (archiveFilterKey() === previousKey) {
@@ -3890,6 +3972,11 @@ function readStateFromControls({ readExclusions = true } = {}) {
 
 function writeStateToControls() {
   syncAddedOrder();
+  if (elements.periodFrom && !periodEditing) {
+    elements.periodFrom.value = state.period?.from || "";
+    elements.periodTo.value = state.period?.to || "";
+    elements.periodError.textContent = "";
+  }
   if (!searchComposing) elements.searchInput.value = state.search;
   setSubjectControlValue(state.subject);
   elements.upvotesInput.value = String(state.minUpvotes);
@@ -3939,6 +4026,7 @@ function hydrateStateFromUrl() {
   state.search = String(params.get("q") || "").trim();
   state.subject = normalizeSubject(params.get("subject"));
   state.material = params.getAll("material").length === 1 ? params.get("material") : "";
+  state.period = archivePeriod(params) || null;
   state.topicId = normalizePositiveNumber(params.get("topic"), 0);
   state.minUpvotes =
     minUpvotes === null
@@ -3964,6 +4052,8 @@ function syncStateToUrl({ replace = true } = {}) {
     q: state.search || null,
     subject: state.subject || null,
     material: state.material || null,
+    from: state.period?.from || null,
+    to: state.period?.to || null,
     topic: state.topicId || null,
     min_upvotes:
       state.minUpvotes === DEFAULT_STATE.minUpvotes ? null : state.minUpvotes,

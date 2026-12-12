@@ -1,4 +1,5 @@
 import { rankStateSql, readRankedPage } from "../_archive-rank.js";
+import { archivePeriod } from "../../dashboard/archive-routes.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
@@ -279,6 +280,7 @@ function buildCacheKey(
     subject,
     topicId,
     material,
+    period,
     sort,
     excludedArchives,
     cursor,
@@ -297,6 +299,8 @@ function buildCacheKey(
     min_comments: String(minComments),
     subject,
     material,
+    from: period?.from,
+    to: period?.to,
     topic: topicId ? String(topicId) : "",
     sort,
     cursor,
@@ -359,6 +363,7 @@ function cursorFilterSignature({
   subject,
   topicId,
   material,
+  period,
   sort,
   excludedArchives,
 }) {
@@ -372,6 +377,7 @@ function cursorFilterSignature({
     subject,
     topicId,
     ...(material ? { material } : {}),
+    ...(period ? { from: period.from, to: period.to } : {}),
     sort,
     excludedArchives: [...excludedArchives].sort(),
   });
@@ -446,7 +452,28 @@ function decodeCursor(rawValue, expectedSignature, sort) {
   }
 }
 
-function buildCursorBoundary(sort, cursor) {
+function buildCursorBoundary(sort, cursor, period) {
+  if (period) {
+    const clauses = [];
+    const bindings = [];
+    const column = SORT_COLUMNS[sort];
+    // A validated cursor already enforces one side. Two lower or upper
+    // bounds on the same index can make SQLite rescan prior pages.
+    if (period.start && cursor?.direction !== "previous") {
+      clauses.push(`posts.${column} >= ?`);
+      bindings.push(period.start);
+    }
+    if (period.end && cursor?.direction !== "next") {
+      clauses.push(`posts.${column} < ?`);
+      bindings.push(period.end);
+    }
+    if (cursor) {
+      const tuple = buildCursorBoundary(sort, cursor);
+      clauses.push(tuple.sql);
+      bindings.push(...tuple.bindings);
+    }
+    return { sql: clauses.join(" AND "), bindings };
+  }
   if (!cursor) {
     return { sql: "", bindings: [] };
   }
@@ -910,7 +937,11 @@ export async function onRequestGet(context) {
       return jsonResponse({ error: "First publication ordering requires the AI practice target." }, 400);
     }
     const sort = Object.hasOwn(SORT_COLUMNS, requestedSort) ? requestedSort : defaultSort;
-    const filteredMode = hasPostFilters({
+    const period = archivePeriod(url.searchParams);
+    if (period === false || (period && sort !== defaultSort)) {
+      return jsonResponse({ error: "Invalid archive date range or ordering." }, 400);
+    }
+    const matchCandidates = hasPostFilters({
       query,
       minUpvotes,
       minComments,
@@ -918,6 +949,7 @@ export async function onRequestGet(context) {
       topicId,
       material,
     });
+    const filteredMode = matchCandidates || Boolean(period);
     const signature = cursorFilterSignature({
       target,
       pageSize,
@@ -927,12 +959,14 @@ export async function onRequestGet(context) {
       subject,
       topicId,
       material,
+      period,
       sort,
       excludedArchives,
     });
     const rawCursor = String(url.searchParams.get("cursor") || "").trim();
     const cursor = decodeCursor(rawCursor, signature, sort);
-    if (cursor === false || (cursor && cursor.page > maxPage)) {
+    if (cursor === false || (cursor && (cursor.page > maxPage ||
+        (period?.start && cursor.key[0] < period.start) || (period?.end && cursor.key[0] >= period.end)))) {
       return jsonResponse({ error: "Archive cursor is invalid or expired." }, 400);
     }
     const seekRaw = url.searchParams.get("seek");
@@ -969,6 +1003,7 @@ export async function onRequestGet(context) {
         subject,
         topicId,
         material,
+        period,
         sort,
         excludedArchives,
         cursor: rawCursor,
@@ -1181,8 +1216,8 @@ export async function onRequestGet(context) {
       // SQLite merges the ordered archive index scans up to one shared limit. Private and
       // excluded rows must never become an exposed continuation boundary.
       const candidateArchives = allArchives ? relevantStatsRows.map((row) => row.archive_key) : [target];
-      const order = buildOrderClause(sort, direction, filteredMode ? "id" : "cursor_id");
-      const selection = filteredMode ? columns.replace("id AS cursor_id", "id") : columns;
+      const order = buildOrderClause(sort, direction, matchCandidates ? "id" : "cursor_id");
+      const selection = matchCandidates ? columns.replace("id AS cursor_id", "id") : columns;
       filterStatement = (at, limit, probe = false) => {
         if (sort === "added") {
           const source = addedWindow(candidateArchives, at, direction, limit, selection, probe);
@@ -1191,7 +1226,7 @@ export async function onRequestGet(context) {
             SELECT ${columns}, CASE WHEN ${filter.sql} THEN 1 ELSE 0 END AS matches_filter
             FROM candidates AS posts ORDER BY ${order}`).bind(...source.bindings, ...filter.bindings);
         }
-        const bound = buildCursorBoundary(sort, at);
+        const bound = buildCursorBoundary(sort, at, period);
         const bindings = [];
         const queries = candidateArchives.map(archiveKey => {
           bindings.push(archiveKey, ...bound.bindings, archiveKey);
@@ -1202,7 +1237,7 @@ export async function onRequestGet(context) {
         });
         const sql = queries.join(" UNION ALL ") || `SELECT ${selection} FROM posts WHERE 0`;
         const window = `${sql} ORDER BY ${order} LIMIT ${limit}`;
-        if (!filteredMode) return db.prepare(window).bind(...bindings);
+        if (!matchCandidates) return db.prepare(window).bind(...bindings);
         // LIMIT stays inside the ordered index scan. Compute the match in
         // projection, never in WHERE, so sparse searches cannot read past it.
         return db.prepare(`
@@ -1212,7 +1247,9 @@ export async function onRequestGet(context) {
           ORDER BY ${order}
         `).bind(...bindings, ...filter.bindings);
       };
-      if (filteredMode && !query && !topicId && !subject) {
+      if (period && !matchCandidates) {
+        firstLimit = (Math.max(page, seek) - page + 1) * pageSize + 1;
+      } else if (filteredMode && !query && !topicId && !subject) {
         // In a recent issue-heavy window, 30 experience reports and 30
         // non-issue articles occupied 256 and 176 positions respectively.
         // These estimates affect only the first probe. Seek continues a

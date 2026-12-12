@@ -389,6 +389,22 @@ test("legacy navigation keeps filters, paging, tracking and fragments while writ
   assert.equal(h.window.location.href, "https://todaycommunity.chiment.kr/favorites?cursor=next%3A2%3A2");
 });
 
+test("calendar location round trips to the selected archive without changing canonical metadata", () => {
+  const url = "https://todaycommunity.chiment.kr/munich?from=2026-08-31&to=2026-09-01";
+  const app = metadataHarness(url + "&sort=comments");
+  app.hydrateStateFromUrl();
+  assert.equal(app.state.sortBy, "created_at");
+  assert.equal(app.state.period.start, "2026-08-30T15:00:00");
+  assert.equal(app.state.period.end, "2026-09-01T15:00:00");
+  app.syncStateToUrl();
+  assert.equal(app.window.location.href, url);
+  app.window.location.href = "https://todaycommunity.chiment.kr/favorites?from=2026-08-31";
+  app.hydrateStateFromUrl();
+  assert.equal(app.state.period, null);
+  app.syncStateToUrl();
+  assert.equal(app.window.location.href, "https://todaycommunity.chiment.kr/favorites");
+});
+
 function filterRequestHarness({ waitForIdentity } = {}) {
   const timers = new Map();
   let timerId = 0;
@@ -426,7 +442,12 @@ function filterRequestHarness({ waitForIdentity } = {}) {
         state.excludedArchiveKeys = new Set(["game-news"]);
       };
     }
-    globalThis.filterReview = { state, elements, buildApiUrl, handleFilterControlUpdate,
+    for (const node of [elements.periodFrom, elements.periodTo, elements.filterToggle]) {
+      node.focus = () => { node.focused = true; };
+      node.validity = { valid: true };
+    }
+    setFiltersExpanded = expanded => { elements.filterToggle.expanded = expanded; };
+    globalThis.filterReview = { state, elements, buildApiUrl, handleFilterControlUpdate, applyPeriod,
       handleSearchCompositionStart, handleSearchCompositionEnd, syncAddedOrder, normalizeContentState,
       initialize, cancelFilterUpdate };
   `, runtime);
@@ -436,6 +457,73 @@ function filterRequestHarness({ waitForIdentity } = {}) {
     flush() { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); },
   };
 }
+
+test("calendar edits hold drafts and apply once with the latest title, without resetting unrelated filters", () => {
+  const app = filterRequestHarness();
+  const e = app.elements;
+  Object.assign(app.state, { target: "dcinside-agent-stack", page: 4, cursor: "older", rankJump: true });
+  e.sortSelect.value = "added";
+  e.periodFrom.value = "2026-10-01";
+  e.periodTo.value = "2026-09-01";
+  app.handleFilterControlUpdate({ target: e.periodFrom });
+  app.handleFilterControlUpdate({ target: e.periodTo });
+  app.applyPeriod(false);
+  app.flush();
+  assert.ok(e.periodTo.focused);
+  assert.ok(e.periodError.textContent);
+  assert.equal(app.state.page, 4);
+  assert.equal(app.requests.length, 0);
+  e.periodTo.value = "2026-10-01";
+  e.searchInput.value = "모델";
+  app.handleFilterControlUpdate({ target: e.searchInput });
+  app.applyPeriod(false);
+  app.flush();
+  assert.equal(app.requests.length, 1);
+  assert.equal(app.state.page, 1);
+  assert.equal(app.state.rankJump, false);
+  assert.equal(app.state.cursor, "");
+  assert.equal(e.filterToggle.expanded, false);
+  assert.ok(e.filterToggle.focused);
+  assert.equal(e.sortSelect.disabled, true);
+  assert.equal(e.addedOrder.hidden, true);
+  assert.equal(e.periodChip.textContent, "2026-10-01 ×");
+  const params = new URL(app.requests[0], "https://example.com").searchParams;
+  assert.equal(params.get("q"), "모델");
+  assert.equal(params.get("sort"), "created_at");
+  assert.equal(params.get("from"), "2026-10-01");
+  assert.equal(params.get("to"), "2026-10-01");
+  app.applyPeriod(false);
+  app.flush();
+  assert.equal(app.requests.length, 1);
+  app.applyPeriod(true);
+  app.flush();
+  assert.equal(app.requests.length, 2);
+  assert.equal(e.sortSelect.disabled, false);
+  assert.equal(e.addedOrder.hidden, false);
+  assert.ok(e.periodChip.hidden);
+  assert.equal(app.state.search, "모델");
+  assert.doesNotMatch(app.requests[1], /[?&](from|to)=/);
+});
+
+test("calendar application during startup retains saved exclusions and uses the AI publication clock", async () => {
+  for (const target of ["all", "ai-practice"]) {
+    let resolve;
+    const app = filterRequestHarness({ waitForIdentity: new Promise(r => { resolve = r; }) });
+    app.state.target = target;
+    const loading = app.initialize();
+    app.elements.periodTo.value = "2026-10-01";
+    app.applyPeriod(false);
+    app.flush();
+    assert.equal(app.requests.length, 0);
+    resolve({ authentication: "authenticated" });
+    await loading;
+    assert.equal(app.requests.length, 1);
+    assert.match(app.requests[0], /to=2026-10-01/);
+    if (target === "all") assert.match(app.requests[0], /exclude_archive=game-news/);
+    else assert.match(app.requests[0], /sort=first_published_at/);
+    assert.equal(app.saves, 0);
+  }
+});
 
 test("added order works for community and game listings and stays off AI and favorites", () => {
   const app = filterRequestHarness();

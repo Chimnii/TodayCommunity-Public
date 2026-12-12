@@ -800,6 +800,86 @@ function aiFixture(count = 1200) {
   return { ...data, clock };
 }
 
+test("KST calendar includes both days, milliseconds and leap day with no wrapping of indexed dates", async () => {
+  const data = fixture(7);
+  try {
+    const stamps = ["2024-02-28T14:59:59.999Z", "2024-02-28T15:00:00.000Z",
+      "2024-02-29T10:00:00Z", "2024-02-29T14:59:59.999Z", "2024-02-29T15:00:00.000Z",
+      "2024-03-03T09:00:00Z", "2024-02-29T14:00:00Z"];
+    stamps.forEach((stamp, i) => data.sqlite.prepare("UPDATE posts SET created_at=? WHERE id=?").run(stamp, i+1));
+    data.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=7");
+    const ids = async params => (await request(data, params)).body.posts.map(p => p.post_id);
+    assert.deepEqual(await ids("from=2024-02-29&to=2024-02-29"), [4, 3, 2]);
+    assert.deepEqual(await ids("from=2024-02-29"), [6, 5, 4, 3, 2]);
+    assert.deepEqual(await ids("to=2024-02-29"), [4, 3, 2, 1]);
+    assert.deepEqual(await ids("from=2024-02-29&to=2024-03-01&target=all&q=post"), [5, 4, 3, 2]);
+    assert.deepEqual(await ids("from=2024-02-29&target=all&exclude_archive=dcinside-singularity"), []);
+    assert.deepEqual(await ids("to=2024-01-01"), []);
+    const scan = data.queries.find(q => q.sql.includes("posts.created_at >= ?"));
+    assert.match(scan.sql, /posts.created_at < \?/);
+    assert.match(scan.sql, /LIMIT 31\b/);
+    const plan = data.sqlite.prepare("EXPLAIN QUERY PLAN " + scan.sql).all(...scan.values).map(r => r.detail).join(" ");
+    assert.match(plan, /idx_posts_archive_created_at .*created_at>\? AND created_at<\?/);
+    assert.doesNotMatch(plan, /TEMP B-TREE/);
+  } finally { data.sqlite.close(); }
+});
+
+test("calendar seeks, sparse matching, reverse pages and cursors stay within the period", async () => {
+  const data = fixture(1600);
+  const caches = globalThis.caches;
+  const keys = [];
+  globalThis.caches = { default: { async match(key) { keys.push(key.url); }, async put() {} } };
+  try {
+    data.sqlite.exec(`UPDATE posts SET created_at='2026-09-04T14:59:59Z' WHERE id<=200;
+      UPDATE posts SET created_at='2026-09-05T15:00:00Z' WHERE id>1300`);
+    const base = "view=list&from=2026-09-05&to=2026-09-05";
+    const { body: fifth } = await request(data, base + "&seek=5");
+    assert.deepEqual(fifth.posts.map(r => r.post_id), Array.from({length: 30}, (_, i) => 1180-i));
+    assert.equal(fifth.pagination.last_page, null);
+    assert.ok(keys.some(k => k.includes("from=2026-09-05") && k.includes("to=2026-09-05")));
+    const next = await request(data, base + "&cursor=" + fifth.pagination.next_cursor);
+    const previous = await request(data, base + "&cursor=" + next.body.pagination.previous_cursor);
+    assert.deepEqual(previous.body.posts, fifth.posts);
+    const scans = data.queries.filter(q => q.sql.includes("(posts.created_at, posts.id)"));
+    assert.ok(scans.length >= 2);
+    assert.doesNotMatch(scans.at(-2).sql, /posts.created_at < \?/);
+    assert.doesNotMatch(scans.at(-1).sql, /posts.created_at >= \?/);
+    data.sqlite.exec("UPDATE posts SET title='needle' WHERE id=254");
+    const sparse = (await request(data, base + "&q=needle&seek=3")).body;
+    assert.equal(sparse.pagination.page, 3);
+    assert.equal(sparse.pagination.has_next, false);
+    assert.deepEqual(sparse.posts.map(r => r.post_id), [254]);
+    const token = fifth.pagination.next_cursor;
+    const payload = JSON.parse(Buffer.from(token, "base64url"));
+    payload.key[0] = "2026-09-05T15:00:00.000Z";
+    const outside = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    const before = data.queries.length;
+    for (const query of [base + "&cursor=" + outside, "view=list&to=2026-09-05&cursor=" + token,
+      "from=2026-09-05&to=2026-09-07&cursor=" + token, "from=2026-09-06&to=2026-09-05",
+      "from=2026-02-29", "from=2026-11-31", "to=2026-13-04", "to=2026-9-5",
+      "from=2026-11-01&from=", "from=2026-03-21&sort=added", "to=2026-11-01&sort=comments"]) {
+      const response = await onRequestGet({ request: new Request("https://example.com/api/archive?" + query), env: { DB: data.db } });
+      assert.equal(response.status, 400, query);
+    }
+    assert.equal(data.queries.length, before);
+  } finally { globalThis.caches = caches; data.sqlite.close(); }
+});
+
+test("AI calendar seeks by first publication, mixed archives use the original clock", async () => {
+  const data = aiFixture(300);
+  try {
+    const day = "from=2026-11-02&to=2026-11-02";
+    const ai = await request(data, day + "&target=ai-practice&q=post");
+    assert.equal(ai.body.posts.length, 30);
+    assert.ok(ai.body.posts.every(row => row.first_published_at >= "2026-11-01T15:00:00"));
+    const scan = data.queries.find(q => q.sql.includes("posts.first_published_at >= ?"));
+    const plan = data.sqlite.prepare("EXPLAIN QUERY PLAN " + scan.sql).all(...scan.values);
+    assert.ok(plan.some(r => r.detail.includes("idx_posts_ai_first_published")));
+    assert.deepEqual((await request(data, day + "&target=all")).body.posts, []);
+    assert.equal((await request(data, "to=2026-09-05&target=all")).body.posts.length, 30);
+  } finally { data.sqlite.close(); data.clock.close(); }
+});
+
 test("AI materials use bounded first-publication windows and distinct cursor identities", async () => {
   const data = aiFixture(900);
   try {
