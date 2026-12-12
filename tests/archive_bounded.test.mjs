@@ -800,6 +800,55 @@ function aiFixture(count = 1200) {
   return { ...data, clock };
 }
 
+test("AI materials use bounded first-publication windows and distinct cursor identities", async () => {
+  const data = aiFixture(900);
+  try {
+    data.sqlite.exec(`UPDATE posts SET content_kind=CASE WHEN id%7=0 THEN 'experience' ELSE 'reference' END,
+      post_url=CASE WHEN id%4=0 THEN 'https://github.com/example/project/issues/' || id
+          WHEN id%4=1 THEN 'https://github.com/example/project/discussions/' || id
+          WHEN id%4=2 THEN 'https://example.test/example/project/issues/' || id
+          ELSE 'https://example.test/articles/' || id END;
+      UPDATE posts SET status='hidden' WHERE id%29=0;`);
+    for (const material of ["experience", "reference", "no-issues"]) {
+      const where = material === "no-issues" ? "id%4!=0" : material === "experience" ? "id%7=0" : "id%7!=0";
+      const expected = data.sqlite.prepare(`SELECT id FROM posts WHERE status='active' AND ${where}
+        ORDER BY first_published_at DESC,id DESC`).all().map(item => item.id);
+      const params = new URLSearchParams({ target: "ai-practice", view: "list", material, page_size: "30" });
+      const first = (await request(data, params)).body;
+      assert.deepEqual(first.posts.map(row => row.post_id), expected.slice(0, 30));
+      assert.equal(first.summary.filtered_posts, null);
+      assert.equal(first.pagination.last_page, null);
+      assert.ok(!first.pagination.rank_jump);
+      params.set("seek", "3");
+      const third = (await request(data, params)).body;
+      assert.deepEqual(third.posts.map(row => row.post_id), expected.slice(60, 90));
+      params.delete("seek");
+      params.set("cursor", third.pagination.previous_cursor);
+      assert.deepEqual((await request(data, params)).body.posts.map(row => row.post_id), expected.slice(30, 60));
+      params.set("material", material === "experience" ? "no-issues" : "experience");
+      const changed = await onRequestGet({ request: new Request(`https://example.com/api/archive?${params}`), env: { DB: data.db } });
+      assert.equal(changed.status, 400);
+      params.delete("cursor");
+      params.set("material", material);
+      params.set("subject", "프로젝트 운영");
+      params.set("q", "needle");
+      const filtered = (await request(data, params)).body;
+      assert.ok(filtered.posts.every(p => expected.includes(p.post_id) && p.title === "needle"));
+    }
+    for (const query of data.queries.filter(row => row.sql.includes("id AS cursor_id"))) {
+      const plan = data.sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.values).map(row => row.detail).join(" ");
+      assert.match(plan, /USING INDEX idx_posts_ai_first_published/u);
+      assert.doesNotMatch(plan, /USE TEMP B-TREE/u);
+      assert.ok(query.rows <= 512);
+    }
+    for (const params of ["target=all&material=reference", "target=ai-practice&material=OTHER",
+      "target=game-news&material=experience", "target=ai-practice&material=experience&material=reference"]) {
+      const response = await onRequestGet({ request: new Request(`https://example.com/api/archive?${params}`), env: { DB: data.db } });
+      assert.equal(response.status, 400);
+    }
+  } finally { data.sqlite.close(); data.clock.close(); }
+});
+
 test("AI first-publication SQL traverses tied dates both ways with the scoped index and original dates intact", async () => {
   const data = aiFixture();
   try {
@@ -902,6 +951,10 @@ test("AI ordering separates old cursors and edge cache while other archives reje
   globalThis.caches = { default: { async match(key) { keys.push(key.url); }, async put() {} } };
   try {
     const first = (await request(data, "target=ai-practice&q=post")).body;
+    for (const material of ["experience", "reference", "no-issues"]) {
+      await request(data, `target=ai-practice&q=post&material=${material}`);
+      assert.ok(keys.some(key => new URL(key).searchParams.get("material") === material));
+    }
     const decoded = JSON.parse(Buffer.from(first.pagination.next_cursor, "base64url"));
     const signature = JSON.parse(decoded.signature);
     delete signature.ordering;

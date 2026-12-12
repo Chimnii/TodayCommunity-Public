@@ -198,7 +198,7 @@ function normalizeSubjectOptions(rawValue) {
     .slice(0, MAX_SUBJECT_OPTIONS);
 }
 
-function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) {
+function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId, material) {
   const clauses = [];
   const bindings = [];
 
@@ -215,6 +215,13 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) 
   if (subject) {
     clauses.push("subject = ?");
     bindings.push(subject);
+  }
+
+  if (material === "no-issues") {
+    clauses.push("post_url NOT GLOB 'https://github.com/*/*/issues/[0-9]*'");
+  } else if (material) {
+    clauses.push("content_kind = ?");
+    bindings.push(material);
   }
 
   if (query) {
@@ -271,6 +278,7 @@ function buildCacheKey(
     minComments,
     subject,
     topicId,
+    material,
     sort,
     excludedArchives,
     cursor,
@@ -288,6 +296,7 @@ function buildCacheKey(
     min_upvotes: String(minUpvotes),
     min_comments: String(minComments),
     subject,
+    material,
     topic: topicId ? String(topicId) : "",
     sort,
     cursor,
@@ -305,8 +314,8 @@ function buildCacheKey(
   return new Request(cacheUrl.toString(), { method: "GET" });
 }
 
-function hasPostFilters({ query, minUpvotes, minComments, subject, topicId }) {
-  return Boolean(query || minUpvotes > 0 || minComments > 0 || subject || topicId > 0);
+function hasPostFilters({ query, minUpvotes, minComments, subject, topicId, material }) {
+  return Boolean(query || minUpvotes > 0 || minComments > 0 || subject || topicId > 0 || material);
 }
 
 function selectStatsRows(rows, target, excludedArchives) {
@@ -349,6 +358,7 @@ function cursorFilterSignature({
   minComments,
   subject,
   topicId,
+  material,
   sort,
   excludedArchives,
 }) {
@@ -361,6 +371,7 @@ function cursorFilterSignature({
     minComments,
     subject,
     topicId,
+    ...(material ? { material } : {}),
     sort,
     excludedArchives: [...excludedArchives].sort(),
   });
@@ -873,6 +884,11 @@ export async function onRequestGet(context) {
     if (subject === null) {
       return jsonResponse({ error: "Subject filter must be 100 characters or fewer." }, 400);
     }
+    const material = url.searchParams.get("material") || "";
+    if (url.searchParams.getAll("material").length > 1 ||
+        (material && (target !== AI_PRACTICE_TARGET || !["experience", "reference", "no-issues"].includes(material)))) {
+      return jsonResponse({ error: "Invalid AI practice material filter." }, 400);
+    }
     const topicId = normalizeTopicId(url.searchParams.get("topic"));
     if (topicId === null) {
       return jsonResponse({ error: "Topic filter must be a positive integer." }, 400);
@@ -900,6 +916,7 @@ export async function onRequestGet(context) {
       minComments,
       subject,
       topicId,
+      material,
     });
     const signature = cursorFilterSignature({
       target,
@@ -909,6 +926,7 @@ export async function onRequestGet(context) {
       minComments,
       subject,
       topicId,
+      material,
       sort,
       excludedArchives,
     });
@@ -950,6 +968,7 @@ export async function onRequestGet(context) {
         minComments,
         subject,
         topicId,
+        material,
         sort,
         excludedArchives,
         cursor: rawCursor,
@@ -1158,7 +1177,7 @@ export async function onRequestGet(context) {
       exactTotalPages = Math.ceil(totalPosts / pageSize);
       offset = (page - 1) * pageSize;
     } else if (sequentialMode || sort === "added") {
-      const filter = buildCandidateFilter(query, minUpvotes, minComments, subject, topicId);
+      const filter = buildCandidateFilter(query, minUpvotes, minComments, subject, topicId, material);
       // SQLite merges the ordered archive index scans up to one shared limit. Private and
       // excluded rows must never become an exposed continuation boundary.
       const candidateArchives = allArchives ? relevantStatsRows.map((row) => row.archive_key) : [target];
@@ -1194,7 +1213,12 @@ export async function onRequestGet(context) {
         `).bind(...bindings, ...filter.bindings);
       };
       if (filteredMode && !query && !topicId && !subject) {
-        firstLimit = Math.min(MAX_SCAN_ROWS, Math.max(96, (Math.max(page, seek) - page + 1) * pageSize * 2 + 1));
+        // In a recent issue-heavy window, 30 experience reports and 30
+        // non-issue articles occupied 256 and 176 positions respectively.
+        // These estimates affect only the first probe. Seek continues a
+        // sparse page to the same 512-row boundary.
+        const factor = material === "experience" ? 9 : material === "no-issues" ? 7 : 2;
+        firstLimit = Math.min(MAX_SCAN_ROWS, Math.max(96, (Math.max(page, seek) - page + 1) * pageSize * factor + 1));
       }
       probeArrivals = sort === "added" && !filteredMode && candidateArchives.length > 0 &&
         firstLimit <= 101 && totalPosts >= firstLimit &&

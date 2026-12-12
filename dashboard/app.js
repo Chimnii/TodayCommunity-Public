@@ -127,6 +127,7 @@ const FALLBACK_ARCHIVES = Object.freeze([
 const DEFAULT_STATE = Object.freeze({
   search: "",
   subject: "",
+  material: "",
   topicId: 0,
   minUpvotes: 0,
   minComments: 0,
@@ -138,6 +139,7 @@ const DEFAULT_STATE = Object.freeze({
 });
 const VALID_SORTS = new Set(["created_at", "first_published_at", "added", "upvotes", "comments"]);
 const VALID_PAGE_SIZES = new Set([20, 30, 50, 100]);
+const AI_MATERIALS = new Set(["experience", "reference", "no-issues"]);
 const DESKTOP_SUBJECT_PREVIEW_LENGTH = 5;
 const MOBILE_SUBJECT_PREVIEW_LENGTH = 5;
 const ARTICLE_SOURCE_LABELS = Object.freeze({
@@ -214,6 +216,7 @@ const elements = {
   introToggle: document.querySelector("#intro-toggle"),
   readingSummary: document.querySelector("#reading-summary"),
   addedOrder: document.querySelector("#added-order"),
+  aiMaterial: document.querySelector("#ai-material"),
   sortAddedOption: document.querySelector('#sort-select option[value="added"]'),
   filterToggleLabel: document.querySelector("#filter-toggle-label"),
   archiveTabs: document.querySelector("#archive-tabs"),
@@ -454,12 +457,12 @@ function consumeArchiveBootstrap(bypassCache) {
 }
 
 function filteredArchiveRequest() {
-  return Boolean(state.search || state.subject || state.topicId > 0 || state.minUpvotes > 0 || state.minComments > 0);
+  return hasActivePostFilters();
 }
 
 function archiveFilterKey() {
   return JSON.stringify([state.target, state.pageSize, state.search, state.subject,
-    state.topicId, state.minUpvotes, state.minComments, state.sortBy, [...state.excludedArchiveKeys].sort()]);
+    state.material, state.topicId, state.minUpvotes, state.minComments, state.sortBy, [...state.excludedArchiveKeys].sort()]);
 }
 
 function prepareQuickPageCursors(bypassCache) {
@@ -697,6 +700,7 @@ function buildApiUrl({ page = state.page, cursor = state.cursor, seek = 0 } = {}
   if (state.subject) {
     params.set("subject", state.subject);
   }
+  if (state.target === AI_PRACTICE_TARGET && state.material) params.set("material", state.material);
   if (state.topicId > 0) {
     params.set("topic", String(state.topicId));
   }
@@ -786,6 +790,7 @@ function hasActivePostFilters() {
   return Boolean(
     state.search ||
     state.subject ||
+    state.material ||
     state.topicId > 0 ||
     state.minUpvotes > 0 ||
     state.minComments > 0
@@ -809,6 +814,7 @@ function defaultSortForTarget(target = state.target) {
 }
 
 function normalizeContentState() {
+  if (state.target !== AI_PRACTICE_TARGET || !AI_MATERIALS.has(state.material)) state.material = "";
   if (state.target !== AI_PRACTICE_TARGET && state.sortBy === "first_published_at") {
     state.sortBy = "created_at";
   }
@@ -831,6 +837,10 @@ function normalizeContentState() {
 }
 
 function syncAddedOrder() {
+  if (elements.aiMaterial) {
+    elements.aiMaterial.hidden = state.target !== AI_PRACTICE_TARGET;
+    elements.aiMaterial.value = state.material;
+  }
   const supported = state.target !== AI_PRACTICE_TARGET && state.target !== FAVORITES_TARGET;
   if (elements.sortAddedOption) {
     elements.sortAddedOption.hidden = !supported;
@@ -1347,6 +1357,11 @@ function getLocalViewModel() {
 
       if (state.subject && normalizeSubject(post.subject) !== state.subject) {
         return false;
+      }
+      if (state.target === AI_PRACTICE_TARGET && state.material) {
+        if (state.material === "no-issues") {
+          if (isGitHubIssue(post)) return false;
+        } else if (post.content_kind !== state.material) return false;
       }
 
       if (
@@ -2646,6 +2661,10 @@ function articlePublicationDate(post) {
   return articleDateFormatter.format(new Date(post.created_at)).replaceAll("-", ".");
 }
 
+function isGitHubIssue(post) {
+  return /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+/u.test(String(post?.post_url || ""));
+}
+
 function createAiPracticeSummary(post, summaryId) {
   const row = document.createElement("div");
   row.id = summaryId;
@@ -3185,6 +3204,7 @@ function compareExternalId(left, right) {
 
 function bindEvents() {
   bindReadingControls();
+  elements.aiMaterial?.addEventListener("change", scheduleFilterUpdate);
   elements.addedOrder?.addEventListener("click", () => {
     elements.sortSelect.value = elements.sortSelect.value === "added" ? defaultSortForTarget() : "added";
     scheduleFilterUpdate();
@@ -3831,6 +3851,7 @@ function archiveSearchError(value) {
 function readStateFromControls() {
   state.search = String(elements.searchInput.value || "").trim();
   state.subject = normalizeSubject(elements.subjectSelect.value);
+  state.material = elements.aiMaterial?.value || "";
   state.minUpvotes = normalizeNonNegativeNumber(elements.upvotesInput.value, 0);
   state.minComments = normalizeNonNegativeNumber(elements.commentsInput.value, 0);
   state.sortBy = VALID_SORTS.has(elements.sortSelect.value)
@@ -3893,6 +3914,7 @@ function hydrateStateFromUrl() {
   const sortBy = params.get("sort") || defaultSortForTarget();
   state.search = String(params.get("q") || "").trim();
   state.subject = normalizeSubject(params.get("subject"));
+  state.material = params.getAll("material").length === 1 ? params.get("material") : "";
   state.topicId = normalizePositiveNumber(params.get("topic"), 0);
   state.minUpvotes =
     minUpvotes === null
@@ -3917,6 +3939,7 @@ function syncStateToUrl({ replace = true } = {}) {
   const values = {
     q: state.search || null,
     subject: state.subject || null,
+    material: state.material || null,
     topic: state.topicId || null,
     min_upvotes:
       state.minUpvotes === DEFAULT_STATE.minUpvotes ? null : state.minUpvotes,
