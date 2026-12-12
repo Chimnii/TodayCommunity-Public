@@ -1210,6 +1210,100 @@ test("Backfill may queue behind Hot but skips another active Backfill", () => {
   );
 });
 
+test("a temporary FM run list failure is retried locally without replaying DC", async () => {
+  for (const network of [true, false]) {
+    const calls = { public: [], fm: [] };
+    const waits = [];
+    const result = await dispatchScheduledWorkflow({
+      cron: "7,22,37,52 * * * *",
+      env: { ...ENV, FM_DISPATCH_ENABLED: "1", FM_GITHUB_REPOSITORY: "TodayCommunity" },
+      now: () => NOW,
+      wait: async ms => { waits.push(ms); },
+      fetchImpl: async (url, options) => {
+        const lane = url.includes("/TodayCommunity/") ? "fm" : "public";
+        calls[lane].push(options.method);
+        if (lane === "fm" && calls.fm.length === 1) {
+          if (network) throw new TypeError("connection lost");
+          return new Response("upstream error", { status: 502 });
+        }
+        return options.method === "GET" ? jsonResponse({ workflow_runs: [] }) : noContentResponse();
+      },
+    });
+    assert.deepEqual(waits, [1500]);
+    assert.deepEqual(calls, { public: ["GET", "POST"], fm: ["GET", "GET", "POST"] });
+    assert.equal(result.destinations[1].recoveredList, true);
+    assert.equal(result.destinations[0].recoveredList, undefined);
+  }
+});
+
+test("a dispatch that finished during a run list retry still prevents a duplicate", async () => {
+  let tick = NOW;
+  const calls = [];
+  const result = await dispatchScheduledWorkflow({
+    cron: "56 */6 * * *", env: ENV, now: () => tick,
+    wait: async ms => { tick += ms; },
+    fetchImpl: async (url, options) => {
+      calls.push(options.method);
+      if (calls.length === 1) return jsonResponse({}, 503);
+      return jsonResponse({ workflow_runs: [{
+        id: 15, event: "workflow_dispatch", head_branch: "main", status: "completed",
+        path: ".github/workflows/scan-dcinside-backfill.yml",
+        created_at: new Date(NOW + 1000).toISOString(),
+      }] });
+    },
+  });
+  assert.deepEqual(calls, ["GET", "GET"]);
+  assert.equal(result.destinations[0].reason, "recent_same_workflow_dispatch");
+  assert.equal(result.destinations[0].recoveredList, true);
+});
+
+test("retries stop after two reads and respect rate limits, bad lists and aborted requests", async () => {
+  for (const [reply, count] of [
+    [() => jsonResponse({}, 500), 2],
+    [() => jsonResponse({}, 504), 2],
+    [() => jsonResponse({}, 403), 1],
+    [() => jsonResponse({}, 429), 1],
+    [() => jsonResponse({}), 1],
+    [() => new Response("private garbage"), 1],
+    [() => { throw new DOMException("aborted", "AbortError"); }, 1],
+    [() => new Response("", { status: 503, headers: { "Retry-After": "60" } }), 1],
+    [() => new Response("", { status: 502, headers: { "X-RateLimit-Remaining": "0" } }), 1],
+  ]) {
+    const calls = [];
+    await assert.rejects(dispatchScheduledWorkflow({
+      cron: "56 */6 * * *", env: ENV, now: () => NOW, wait: async () => {},
+      fetchImpl: async (url, options) => { calls.push(options.method); return reply(); },
+    }), error => {
+      assert.ok(error instanceof ScheduledDispatchError);
+      assert.doesNotMatch(error.destinations[0].error, /private garbage/);
+      return true;
+    });
+    assert.deepEqual(calls, Array(count).fill("GET"));
+  }
+});
+
+test("an ambiguous POST is never repeated or logged with private response data", async () => {
+  for (const network of [true, false]) {
+    const calls = [];
+    await assert.rejects(dispatchScheduledWorkflow({
+      cron: "56 */6 * * *", env: ENV, now: () => NOW,
+      wait: async () => assert.fail("unexpected backoff"),
+      fetchImpl: async (url, options) => {
+        calls.push(options.method);
+        if (options.method === "GET") return jsonResponse({ workflow_runs: [] });
+        if (network) throw new TypeError("private text");
+        return jsonResponse({ message: "private text" }, 503);
+      },
+    }), error => {
+      assert.ok(error instanceof ScheduledDispatchError);
+      assert.match(error.destinations[0].error, /dispatches/);
+      assert.doesNotMatch(JSON.stringify(error.destinations), /private text|test-token|github\.com/);
+      return true;
+    });
+    assert.deepEqual(calls, ["GET", "POST"]);
+  }
+});
+
 test("a failed GitHub dispatch response is surfaced as an error", async () => {
   let callCount = 0;
   const fetchImpl = async () => {

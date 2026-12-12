@@ -294,19 +294,30 @@ function githubHeaders(token, includeJsonBody = false) {
 }
 
 async function githubRequest(fetchImpl, url, options) {
-  const response = await fetchImpl(url, options);
+  const phase = options.method === "GET" ? "list" : url.split("/").at(-1);
+  let response;
+  try {
+    response = await fetchImpl(url, options);
+  } catch (cause) {
+    const error = new Error(`GitHub API ${phase} failed before a response`);
+    error.transient = cause?.name !== "AbortError";
+    throw error;
+  }
   if (!response.ok) {
-    const rawResponseBody = await response.text();
-    const responseBody = rawResponseBody.replace(/\s+/g, " ").trim();
-    const detail = responseBody ? `: ${responseBody.slice(0, 500)}` : "";
+    // Worker errors are logged. Keep raw GitHub responses and request
+    // identifiers out of the logs, including on private destinations.
+    const rawResponseBody = await response.text().catch(() => "");
+    const detail = response.status === 403 ? " Forbidden" : "";
     const error = new Error(
-      `GitHub API ${options.method} ${url} failed with HTTP ${response.status}${detail}`,
+      `GitHub API ${phase} failed with HTTP ${response.status}${detail}`,
     );
     error.status = response.status;
+    error.transient = [500, 502, 503, 504].includes(response.status) &&
+      !response.headers.has("retry-after") && response.headers.get("x-ratelimit-remaining") !== "0";
     try {
       const responsePayload = JSON.parse(rawResponseBody);
-      if (typeof responsePayload?.message === "string") {
-        error.githubMessage = responsePayload.message;
+      if (responsePayload?.message === UNQUEUED_CANCEL_CONFLICT_MESSAGE) {
+        error.githubMessage = UNQUEUED_CANCEL_CONFLICT_MESSAGE;
       }
     } catch {
       // Non-JSON GitHub or test responses have no structured message.
@@ -317,8 +328,12 @@ async function githubRequest(fetchImpl, url, options) {
   if (response.status === 204) {
     return null;
   }
-  const responseBody = await response.text();
-  return responseBody.trim() ? JSON.parse(responseBody) : null;
+  try {
+    const responseBody = await response.text();
+    return responseBody.trim() ? JSON.parse(responseBody) : null;
+  } catch {
+    throw new Error(`GitHub API ${phase} returned an unreadable response`);
+  }
 }
 
 function isServerSideGithubError(error) {
@@ -340,6 +355,8 @@ async function dispatchDestination({
   env,
   fetchImpl,
   nowMs,
+  now,
+  wait,
   recentWindowMs,
   staleQueuedMs,
   inputs,
@@ -367,21 +384,35 @@ async function dispatchDestination({
     `?per_page=${RUN_LIST_PAGE_SIZE}` +
     "&event=workflow_dispatch" +
     `&branch=${encodeURIComponent(ref)}`;
-  const runsResponse = await githubRequest(fetchImpl, runsUrl, {
+  const listRuns = () => githubRequest(fetchImpl, runsUrl, {
     method: "GET",
     headers: githubHeaders(token),
   });
+  // A list failure occurs before any mutation for this destination.
+  // Never replay a dispatch or cancellation on an ambiguous response.
+  let runsResponse;
+  let recoveredList = false;
+  try {
+    runsResponse = await listRuns();
+  } catch (error) {
+    if (!error?.transient) throw error;
+    await wait(1500);
+    runsResponse = await listRuns();
+    recoveredList = true;
+  }
   if (!Array.isArray(runsResponse?.workflow_runs)) {
     throw new Error(
       `${destination} GitHub workflow runs response did not contain workflow_runs`,
     );
   }
 
+  const decisionTime = recoveredList ? Math.max(nowMs, now()) : nowMs;
+  if (!Number.isFinite(decisionTime)) throw new Error("Invalid run list timestamp");
   const decision = decideDispatch({
     runs: runsResponse.workflow_runs,
     schedule,
     ref,
-    nowMs,
+    nowMs: decisionTime,
     recentWindowMs,
     staleQueuedMs,
     managedWorkflows,
@@ -395,6 +426,7 @@ async function dispatchDestination({
       workflow: schedule.workflow,
       reason: decision.reason,
       runId: decision.runId,
+      ...(recoveredList ? { recoveredList } : {}),
     };
   }
 
@@ -480,6 +512,7 @@ async function dispatchDestination({
     destination,
     repository,
     status,
+    ...(recoveredList ? { recoveredList } : {}),
     kind: schedule.kind,
     workflow: schedule.workflow,
     ref,
@@ -517,6 +550,7 @@ export async function dispatchScheduledWorkflow({
   env,
   fetchImpl = fetch,
   now = () => Date.now(),
+  wait = (ms) => new Promise(resolve => setTimeout(resolve, ms)),
   recentWindowMs = RECENT_DISPATCH_WINDOW_MS,
   staleQueuedMs = STALE_QUEUED_RUN_MS,
 }) {
@@ -535,6 +569,8 @@ export async function dispatchScheduledWorkflow({
         env,
         fetchImpl,
         nowMs,
+        now,
+        wait,
         recentWindowMs,
         staleQueuedMs,
       }),
