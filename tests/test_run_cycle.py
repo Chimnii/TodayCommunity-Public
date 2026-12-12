@@ -249,13 +249,13 @@ def post(post_id: int, created_at: str, upvotes: int = 5) -> DcinsidePost:
 
 class CrawlCycleTests(unittest.TestCase):
     def test_dc_titles_obey_receipt_without_suppressing_new_qualification(self):
-        from crawler.dc_curation import stage_observations
+        from crawler.dc_curation import pending_titles, stage_observations
         client = SqliteClient()
         target = get_target("dcinside-singularity")
         client.query("INSERT INTO dc_title_receipts VALUES(?,1,?)", [target.key, '{"1":1797110000}'])
         posts = [{"external_post_id": str(i), "qualifies_by": "none"} for i in (1, 257, 258)]
         stage_observations(client, target, posts, "2026-12-12T00:00:00Z")
-        self.assertEqual({r["external_post_id"] for r in client.query("SELECT * FROM dc_curation_queue")},
+        self.assertEqual({r["external_post_id"] for r in pending_titles(client, target.key, "2026-12-13", 10)},
                          {"1", "258"})
         stage_observations(client, target, [dict(posts[1], qualifies_by="subject")], "2026-12-12T01:00:00Z")
         self.assertEqual(client.query("SELECT external_post_id FROM dc_curation_queue WHERE stage='body'"),

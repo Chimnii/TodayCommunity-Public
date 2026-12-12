@@ -3,7 +3,7 @@ import { AuthConfigurationError, resolveAuthIdentity } from "./_auth.js";
 const limits = { bytes: 500_000_000, rows_read: 5_000_000, rows_written: 100_000 };
 const iso = value => typeof value === "string" && Number.isFinite(Date.parse(value))
   ? new Date(value).toISOString() : null;
-const stages = ["title", "body", "selected", "approved"];
+const stages = ["body", "selected", "approved"];
 const sources = ["dcinside-singularity", "dcinside-ai-utilize"];
 const queueEligible = `(q.processed_instruction_version IS NULL OR CASE WHEN json_valid(q.descriptor_json)
   THEN json_type(q.descriptor_json,'$.metadata.followup_cursor')='object' ELSE 0 END)`;
@@ -44,6 +44,13 @@ const queries = [
   `SELECT s.source_key,
     (SELECT newest_created_at FROM coverage_intervals c WHERE c.source_key=s.source_key
       ORDER BY newest_post_id DESC LIMIT 1) AS covered_at,
+    (SELECT count(*) FROM (
+       SELECT 1 FROM dc_curation_queue q INDEXED BY idx_dc_curation_pending
+        WHERE q.source_key=s.source_key AND q.stage='title' AND q.payload IS NOT NULL
+       UNION ALL
+       SELECT 1 FROM dc_pending_titles b CROSS JOIN json_each(b.entries) e
+        WHERE b.source_key=s.source_key LIMIT 501
+    )) AS title,
     ${stages.map(stage => `(SELECT count(*) FROM (SELECT 1 FROM dc_curation_queue q INDEXED BY idx_dc_curation_pending
       WHERE q.source_key=s.source_key AND q.stage='${stage}' AND q.payload IS NOT NULL LIMIT 501)) AS ${stage}`).join(",")}
     FROM sources s WHERE s.source_key IN ('${sources.join("','")}') ORDER BY s.source_key DESC`,

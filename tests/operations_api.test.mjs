@@ -22,6 +22,7 @@ function database(t) {
        VALUES('dcinside-singularity','dc','특갤','example.test');
     INSERT INTO coverage_intervals VALUES('dcinside-singularity',1,20,'','2026-11-02T01:00:00Z','','','');
     INSERT INTO dc_curation_queue VALUES('dcinside-singularity','20','title','PRIVATE','2026-11-02',0);
+    INSERT INTO dc_pending_titles VALUES('dcinside-singularity',0,'{"21":["2026-11-02",{"title":"PRIVATE"}]}');
     INSERT INTO dc_curation_queue VALUES('dcinside-singularity','17','excluded','PRIVATE','2026-10-25',0);
     INSERT INTO operations_lanes VALUES ('dc','2026-12-07T02:00:00Z',
      '{"dcinside-singularity":{"status":"failure","error":"PRIVATE","at":"2026-12-07T02:00:00Z","success_at":"2026-12-07T01:00:00Z"}}');`);
@@ -82,7 +83,7 @@ test("admin snapshot reads bounded active ranges, separates UTC usage and preser
   assert.ok(Math.abs(body.trend.bytes_per_day - 2000000) < 1000);
   assert.equal(body.lanes[0].events[0].status, "failure");
   assert.ok(body.lanes[0].events[0].success_at.startsWith("2026-12-07T01:00:00"));
-  assert.equal(body.dc[0].title, 1);
+  assert.equal(body.dc[0].title, 2);
   assert.equal(body.dc[0].covered_at, "2026-11-02T01:00:00Z");
   assert.equal(body.ai.find(row => row.source_key === "ai-practice-hermes").recent, 51);
   assert.equal(body.registration.entries, 12);
