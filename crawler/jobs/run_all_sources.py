@@ -392,6 +392,8 @@ def main() -> None:
     if maintenance is not None:
         result["archive_rank_maintenance"] = maintenance
     from crawler.collection_health import publish_health
+    from crawler.operations import record_run
+    record_run(client, result, "finalize" if args.mode == CYCLE_MODE_BACKFILL else "dc")
     publish_health(result, "dc")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if result["status"] != "completed":

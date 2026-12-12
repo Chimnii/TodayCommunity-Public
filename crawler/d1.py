@@ -175,6 +175,7 @@ class D1Client:
         self._account_usage: Optional[dict] = None
         self._account_usage_checked_at = 0.0
         self._account_usage_state = "not_checked"
+        self.last_size_after: Optional[int] = None
 
     def configure_run_budget(self, profile: str) -> None:
         if self._budget is None:
@@ -625,6 +626,9 @@ class D1Client:
                     continue
                 rows_read = _usage_metric(meta.get("rows_read"))
                 rows_written = _usage_metric(meta.get("rows_written"))
+                size = _usage_metric(meta.get("size_after"))
+                if size:
+                    self.last_size_after = size
                 if rows_read is None or rows_written is None:
                     bucket.incomplete_meta_count += 1
                 if rows_read is not None:

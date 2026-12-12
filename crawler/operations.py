@@ -1,0 +1,103 @@
+"""Small, rotating, best-effort admin metrics. Never persist runner output."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+from crawler.collection_health import AI_SOURCES, result_health
+from crawler.d1 import D1Client, _read_account_daily_usage
+
+# One row per UTC hour across *all* clients. Concurrent collectors increment
+# the same bucket inside SQLite. The bucket is reused after eight days.
+_HOURLY = """
+INSERT INTO operations_hourly(slot,hour_utc,size_bytes,rows_read,rows_written,runs,sampled_at)
+VALUES (?,?,?,?,?,1,?)
+ON CONFLICT(slot) DO UPDATE SET
+ hour_utc=excluded.hour_utc,
+ size_bytes=CASE WHEN hour_utc=excluded.hour_utc AND (sampled_at>excluded.sampled_at OR excluded.size_bytes IS NULL)
+                 THEN size_bytes ELSE excluded.size_bytes END,
+ rows_read=excluded.rows_read+CASE WHEN hour_utc=excluded.hour_utc THEN rows_read ELSE 0 END,
+ rows_written=excluded.rows_written+CASE WHEN hour_utc=excluded.hour_utc THEN rows_written ELSE 0 END,
+ runs=1+CASE WHEN hour_utc=excluded.hour_utc THEN runs ELSE 0 END,
+ sampled_at=max(sampled_at,excluded.sampled_at)
+WHERE hour_utc<=excluded.hour_utc"""
+_LANE = """
+INSERT INTO operations_lanes(lane,sampled_at,state_json) VALUES (?,?,?)
+ON CONFLICT(lane) DO UPDATE SET
+ sampled_at=excluded.sampled_at,
+ state_json=json_patch(state_json,excluded.state_json)
+WHERE sampled_at<=excluded.sampled_at"""
+_ACCOUNT = """
+INSERT INTO operations_account(slot,utc_day,rows_read,rows_written,sampled_at) VALUES (?,?,?,?,?)
+ON CONFLICT(slot) DO UPDATE SET utc_day=excluded.utc_day, rows_read=excluded.rows_read,
+ rows_written=excluded.rows_written, sampled_at=excluded.sampled_at
+WHERE utc_day<excluded.utc_day OR (utc_day=excluded.utc_day AND sampled_at<=excluded.sampled_at)"""
+
+_SOURCES = {
+    'dc': {'dcinside-singularity', 'dcinside-ai-utilize', 'dcinside-zeus-pride'},
+    'fm': {'fmkorea-best-munich-search', 'fmkorea-bayern-board', 'fmkorea-best-bayern-search'},
+    'ai': AI_SOURCES,
+    'game': {'gamemeca', 'inven', 'thisisgame', 'gameinsight'},
+    'curation': set(),
+}
+
+
+def _state(result, lane, timestamp):
+    group = 'dc' if lane == 'finalize' else lane
+    if group == 'curation':
+        health = {'pipeline': 'success' if result.get('status') == 'completed' else 'failure'}
+    else:
+        health = result_health(result, group)
+    if result.get('status') == 'failed':
+        health['pipeline'] = 'failure'
+    elif result.get('status') == 'partial' or any(v in ('critical', 'failure') for v in health.values()):
+        health['pipeline'] = 'partial' if health['pipeline'] == 'success' else health['pipeline']
+    state = {}
+    for name, value in health.items():
+        key = name.removeprefix('source:')
+        if name != 'pipeline' and key not in _SOURCES[group]:
+            continue
+        item = {'status': value, 'at': timestamp}
+        # json_patch keeps the previous success on failure/deferral.
+        if value == 'success':
+            item['success_at'] = timestamp
+        elif value in ('failure', 'critical', 'partial'):
+            item['problem_at'] = timestamp
+        state[key] = item
+    return state
+
+
+def statements(lane, result, usage, size_bytes, now):
+    hour = int(now.timestamp()) // 3600
+    stamp = now.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return [
+        (_HOURLY, [hour % 192, hour, size_bytes, usage['rows_read'], usage['rows_written'], stamp]),
+        (_LANE, [lane, stamp, json.dumps(_state(result, lane, stamp), separators=(',', ':'))]),
+    ]
+
+
+def record_run(client, result, lane):
+    """Record completed client work, excluding these two control writes.
+
+    No new retries, workflow credentials or external notifications. When the
+    database is unavailable, never mask a failure or interrupt collection.
+    """
+    if not isinstance(client, D1Client):
+        return
+    try:
+        usage = client.usage_summary()
+        if usage['statement_count'] and not client.budget_status().get('stop_reason'):
+            client.batch(statements(lane, result, usage, client.last_size_after, datetime.now(timezone.utc)),
+                         label='operations')
+    except Exception:
+        import sys
+        print('Operations sample unavailable', file=sys.stderr)
+
+
+def record_account(client, analytics_token, day):
+    """Optional local operator snapshot. Do not pass account tokens to Pages."""
+    usage = _read_account_daily_usage(client.account_id, analytics_token, day.isoformat())
+    stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    client.execute(_ACCOUNT, [day.toordinal() % 8, usage['utc_day'], usage['rows_read'],
+                              usage['rows_written'], stamp], label='operations')
+    return usage

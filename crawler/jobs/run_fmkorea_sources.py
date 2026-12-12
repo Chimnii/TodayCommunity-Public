@@ -162,6 +162,8 @@ def main() -> None:
         result["archive_rank_maintenance"] = maintenance
     print(json.dumps(result, ensure_ascii=False, indent=2))
     from crawler.collection_health import publish_health
+    from crawler.operations import record_run
+    record_run(client, result, "fm")
     publish_health(result, "fm")
     if result["status"] != "completed":
         raise SystemExit(1)
