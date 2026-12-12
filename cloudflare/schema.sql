@@ -203,12 +203,14 @@ CREATE TABLE IF NOT EXISTS community_post_topic_analyses (
   ),
   model_id TEXT NOT NULL CHECK (length(model_id) BETWEEN 1 AND 200),
   analyzed_at TEXT NOT NULL CHECK (length(analyzed_at) BETWEEN 1 AND 64),
+  topic_1 INTEGER REFERENCES community_topics(id) ON DELETE SET NULL,
+  topic_2 INTEGER REFERENCES community_topics(id) ON DELETE SET NULL,
+  topic_3 INTEGER REFERENCES community_topics(id) ON DELETE SET NULL
+    CHECK ((topic_1 IS NULL OR (topic_1 IS NOT topic_2 AND topic_1 IS NOT topic_3))
+       AND (topic_2 IS NULL OR topic_2 IS NOT topic_3)),
   FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
   FOREIGN KEY (archive_key) REFERENCES archives(archive_key)
 );
-
-CREATE INDEX IF NOT EXISTS idx_community_topic_analyses_archive_time
-  ON community_post_topic_analyses (archive_key, analyzed_at DESC, post_id DESC);
 
 CREATE TABLE IF NOT EXISTS community_post_topics (
   post_id INTEGER NOT NULL,
@@ -223,6 +225,14 @@ CREATE TABLE IF NOT EXISTS community_post_topics (
 
 CREATE INDEX IF NOT EXISTS idx_community_post_topics_topic_post
   ON community_post_topics (topic_id, post_id);
+
+-- Normalized reads for audits and recovery. The hot window joins by post_id
+-- directly instead of materializing this view.
+CREATE VIEW IF NOT EXISTS community_topic_assignments AS
+  SELECT post_id,topic_id,topic_rank,assigned_at FROM community_post_topics
+  UNION ALL SELECT post_id,topic_1,1,analyzed_at FROM community_post_topic_analyses WHERE topic_1 IS NOT NULL
+  UNION ALL SELECT post_id,topic_2,2,analyzed_at FROM community_post_topic_analyses WHERE topic_2 IS NOT NULL
+  UNION ALL SELECT post_id,topic_3,3,analyzed_at FROM community_post_topic_analyses WHERE topic_3 IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS community_topic_snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

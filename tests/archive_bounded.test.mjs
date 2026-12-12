@@ -186,6 +186,38 @@ test("added order opens quick numbers, reverse end and sort-bound continuations 
   }
 });
 
+test("topic filter joins current ordered slots and legacy assignments by post ID only", async t => {
+  const data = fixture(655);
+  t.after(() => data.sqlite.close());
+  data.sqlite.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO community_topics(id,archive_key,normalized_label,label,first_seen_at,last_seen_at) VALUES
+      (1,'dcinside-singularity','one','One','now','now'),(2,'dcinside-singularity','two','Two','now','now'),
+      (3,'dcinside-singularity','three','Three','now','now'),(4,'dcinside-agent-stack','four','Four','now','now');
+    INSERT INTO community_post_topics VALUES(651,2,1,'before');
+    INSERT INTO community_post_topic_analyses
+      (post_id,archive_key,input_hash,instruction_version,model_id,analyzed_at,topic_1,topic_2,topic_3)
+      SELECT id,archive_key,lower(hex(zeroblob(32))),'v1','m','after',
+        CASE WHEN id=652 THEN 2 ELSE 1 END, CASE WHEN id=653 THEN 2 END,
+        CASE WHEN id>=654 THEN 2 END FROM posts WHERE id>651;
+    UPDATE posts SET status='hidden' WHERE id=655;`);
+  for (const sort of ["added", "created_at", "comments"]) {
+    const { body } = await request(data, `topic=2&sort=${sort}`);
+    assert.deepEqual(body.posts.map(p => p.post_id).sort(), [651,652,653,654]);
+    const stmt = data.queries.findLast(q => q.sql.includes("WITH candidates"));
+    const plan = data.sqlite.prepare(`EXPLAIN QUERY PLAN ${stmt.sql}`).all(...stmt.values);
+    assert.ok(plan.some(r => /SEARCH analysis USING INTEGER PRIMARY KEY/i.test(r.detail)));
+    assert.ok(plan.some(r => /SEARCH selected_post_topic USING/i.test(r.detail)));
+    assert.ok(plan.every(r => !/SCAN (analysis|selected_post_topic)/i.test(r.detail)));
+  }
+  assert.throws(() => data.sqlite.exec("UPDATE community_post_topic_analyses SET topic_3=topic_1 WHERE post_id=652"));
+  assert.throws(() => data.sqlite.exec("UPDATE community_post_topic_analyses SET topic_3=98 WHERE post_id=652"));
+  const invalid = await onRequestGet({ request: new Request("https://example.com/api/archive?topic=4"), env: { DB: data.db } });
+  assert.equal(invalid.status, 400);
+  data.sqlite.exec("DELETE FROM community_topics WHERE id=2");
+  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM community_topic_assignments WHERE topic_id=2").get().n, 0);
+  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM community_post_topic_analyses").get().n, 4);
+});
+
 test("combined text search merges archive indexes into one shared window", async (t) => {
   const data = fixture(1800);
   t.after(() => data.sqlite.close());

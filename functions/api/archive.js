@@ -226,12 +226,19 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) 
     clauses.push(`
       EXISTS (
         SELECT 1
-        FROM community_post_topics AS selected_post_topic
-        INNER JOIN community_topics AS selected_topic
-          ON selected_topic.id = selected_post_topic.topic_id
-        WHERE selected_post_topic.post_id = posts.id
-          AND selected_post_topic.topic_id = ?
+        FROM community_topics AS selected_topic
+        WHERE selected_topic.id = ?
           AND selected_topic.archive_key = posts.archive_key
+          AND (
+            EXISTS (
+              SELECT 1 FROM community_post_topic_analyses AS analysis
+              WHERE analysis.post_id = posts.id AND analysis.archive_key = posts.archive_key
+                AND selected_topic.id IN (analysis.topic_1, analysis.topic_2, analysis.topic_3)
+            ) OR EXISTS (
+              SELECT 1 FROM community_post_topics AS selected_post_topic
+              WHERE selected_post_topic.post_id = posts.id AND selected_post_topic.topic_id = selected_topic.id
+            )
+          )
       )
     `);
     bindings.push(topicId);
