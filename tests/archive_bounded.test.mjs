@@ -25,7 +25,10 @@ function fixture(count = 1200) {
   const prepare = (sql, values = []) => ({
     bind(...args) { return prepare(sql, args); },
     async all() {
-      const results = sqlite.prepare(sql).all(...values).map((row) => ({ ...row }));
+      // D1 numbered placeholders are named parameters in node:sqlite.
+      const numbered = sql.match(/\?\d+/g);
+      const args = numbered ? [Object.fromEntries(numbered.map(key => [key, values[Number(key.slice(1)) - 1]]))] : values;
+      const results = sqlite.prepare(sql).all(...args).map((row) => ({ ...row }));
       queries.push({ sql, values, rows: results.length });
       // SQLite cannot measure D1 billed rows: deliberately omit those metrics.
       return { results };
@@ -374,6 +377,90 @@ test("metadata is reused across pages and sorts, expires without extending respo
     const beforeVisibility = data.queries.length;
     await request(data, new URLSearchParams({ page: "2", sort: "comments" }));
     assert.ok(data.queries.length - beforeVisibility > 2, "changed public catalog invalidates metadata");
+  } finally { globalThis.caches = original; data.sqlite.close(); }
+});
+
+test("ranked cache checks live membership, catalog, mode, refresh and expiry before reuse", async () => {
+  const data = fixture(240);
+  const stored = new Map();
+  const original = globalThis.caches;
+  globalThis.caches = { default: {
+    async match(key) { return stored.get(key.url)?.clone(); },
+    async put(key, value) { stored.set(key.url, value.clone()); },
+  } };
+  const params = "target=all&page=6&jump=1";
+  const counts = { ["a" + Buffer.from("dcinside-singularity").toString("hex").toUpperCase()]: 240 };
+  const boundary = ["2026-09-05T00:00:00Z", 1];
+  try {
+    data.sqlite.prepare("UPDATE archive_rank_state SET mode='public', groups_json=?")
+      .run(JSON.stringify({ g0: [...boundary, counts] }));
+    data.sqlite.prepare("INSERT INTO archive_rank_groups(group_key,cells_json) VALUES('g0',?)")
+      .run(JSON.stringify({ c0: [...boundary, 240, counts] }));
+    data.sqlite.prepare("INSERT INTO archive_rank_boundaries VALUES(?,?,'g0','c0')").run(...boundary);
+    const first = await request(data, params);
+    const before = data.queries.length;
+    const hit = await request(data, params);
+    assert.deepEqual(hit.body, first.body);
+    assert.equal(hit.response.headers.get("cache-control"), "no-store");
+    assert.equal(hit.response.headers.get("x-tc-cache"), "rank-hit");
+    assert.equal(data.queries.length - before, 2);
+    assert.equal(first.body.posts[0].post_id, 90);
+    for (const headers of [{ "x-tc-refresh": "1" }, { "cache-control": "no-store" }]) {
+      assert.equal((await request(data, params, headers)).response.headers.get("x-tc-cache"), "bypass");
+    }
+    const key = [...stored.keys()].find(k => new URL(k).searchParams.get("format") === "ranked-v1");
+    const meta = [...stored.keys()].find(k => new URL(k).pathname === "/api/archive-metadata");
+    const value = await stored.get(meta).clone().json();
+    const end = Date.now() + 7000;
+    stored.set(meta, new Response(JSON.stringify({ ...value, expires_at: end })));
+    stored.get(key).headers.set("x-tc-expires-at", String(Date.now() - 1));
+    assert.equal((await request(data, params)).response.headers.get("x-tc-cache"), "rank-miss");
+    assert.ok(Number(stored.get(key).headers.get("x-tc-expires-at")) <= end);
+    assert.equal((await request(data, params + "&page_size=20")).body.posts[0].post_id, 140);
+    assert.equal((await request(data, params + "&exclude_archive=game-news")).response.headers.get("x-tc-cache"), "rank-miss");
+    const status = async (query, env = {}) => (await onRequestGet({
+      request: new Request("https://example.com/api/archive?" + query), env: { DB: data.db, ...env },
+    })).status;
+    assert.equal(await status("target=all&page=6"), 400);
+    assert.equal(await status(params, { ARCHIVE_RANK_JUMPS: "0" }), 409);
+    data.sqlite.exec("UPDATE archive_rank_state SET mode='off'");
+    assert.equal(await status(params), 409);
+    data.sqlite.exec("UPDATE archive_rank_state SET mode='public'; UPDATE posts SET status='hidden' WHERE id=90");
+    const hidden = await request(data, params);
+    assert.equal(hidden.body.posts[0].post_id, 89);
+    assert.equal(hidden.response.headers.get("x-tc-cache"), "rank-miss");
+    data.sqlite.exec("UPDATE posts SET title='edited' WHERE id=89; UPDATE archive_stats SET stats_version=stats_version+1");
+    assert.equal((await request(data, params)).body.posts[0].title, "edited");
+    data.sqlite.exec("UPDATE archives SET is_public=0 WHERE archive_key='game-news'");
+    const changed = await request(data, params);
+    assert.equal(changed.response.headers.get("x-tc-cache"), "rank-miss");
+    assert.ok(!changed.body.archives.some(a => a.archive_key === "game-news"));
+    globalThis.caches.default = { match() { throw Error("offline"); }, put() { throw Error("offline"); } };
+    assert.deepEqual((await request(data, params)).body, changed.body);
+  } finally { globalThis.caches = original; data.sqlite.close(); }
+});
+
+test("last button shares only metadata and recomputes the end even across a page boundary", async () => {
+  const data = fixture(241);
+  const stored = new Map();
+  const original = globalThis.caches;
+  globalThis.caches = { default: {
+    async match(key) { return stored.get(key.url)?.clone(); },
+    async put(key, value) { stored.set(key.url, value.clone()); },
+  } };
+  try {
+    const params = "target=all&page=" + Number.MAX_SAFE_INTEGER;
+    const first = await request(data, params);
+    assert.equal(first.body.pagination.page, 9);
+    assert.equal(first.response.headers.get("cache-control"), "no-store");
+    assert.equal(stored.size, 1);
+    data.sqlite.exec("DELETE FROM posts WHERE id=1; UPDATE archive_stats SET active_post_count=240 WHERE archive_key='dcinside-singularity'");
+    const before = data.queries.length;
+    const last = await request(data, params);
+    assert.equal(last.body.pagination.page, 8);
+    assert.equal(last.body.posts.at(-1).post_id, 2);
+    assert.equal(data.queries.length - before, 2);
+    assert.equal(stored.size, 1);
   } finally { globalThis.caches = original; data.sqlite.close(); }
 });
 

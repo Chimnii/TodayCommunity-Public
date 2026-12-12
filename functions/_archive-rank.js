@@ -148,7 +148,7 @@ export async function readRankedPage(db, archives, excluded, page, pageSize, col
       const skip = current.offset - above;
       if (above !== null && skip >= 0 && skip + current.count <= posts.results.length) {
         const slice = posts.results.slice(skip, skip + current.count);
-        return { page: current.page, total: current.total, results: [...results.slice(3, -1), { results: slice }] };
+        return { page: current.page, total: current.total, revision: now.revision, results: [...results.slice(3, -1), { results: slice }] };
       }
       state = now;
     } catch (error) {

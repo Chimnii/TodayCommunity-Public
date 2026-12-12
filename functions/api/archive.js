@@ -53,6 +53,26 @@ function jsonResponse(body, status = 200, cacheable = true) {
   });
 }
 
+// Ranked jumps must check the live public catalog and directory on every visit.
+// A revision covers membership changes, not edits within a cell. Keep the
+// shared copy short-lived even when neither stats nor counts change.
+const JUMP_TTL_SECONDS = 30;
+
+function jumpCacheKey(pageKey, revision, rows) {
+  const url = new URL(pageKey.url);
+  url.searchParams.set("format", "ranked-v1");
+  url.searchParams.set("revision", String(revision));
+  url.searchParams.set("catalog", JSON.stringify(rows.map(row => [
+    row.archive_key, row.content_kind, row.updated_at, row.stats_version, row.active_post_count,
+  ])));
+  return new Request(url);
+}
+
+async function matchPublicCache(cache, key) {
+  try { return await cache.match(key); }
+  catch { return null; }
+}
+
 async function storePublicCache(cache, key, response, context) {
   const write = (async () => {
     try { await cache.put(key, response); }
@@ -733,7 +753,9 @@ export async function onRequestGet(context) {
     }
     const bypassCache = context.request.headers.get("x-tc-refresh") === "1" ||
       /(?:no-cache|no-store)/i.test(context.request.headers.get("cache-control") || "");
-    const cacheable = !rankRequested && !bypassCache;
+    // The last button always resolves the current end, but can share run history.
+    const liveEnd = !cursor && !filteredMode && requestedPage === maxPage;
+    const cacheable = !rankRequested && !liveEnd && !bypassCache;
     const metadataCache = bypassCache ? null : globalThis.caches?.default;
     const edgeCache = cacheable ? metadataCache : null;
     const cacheKey = buildCacheKey(url, {
@@ -751,9 +773,7 @@ export async function onRequestGet(context) {
     });
     usage.cache = cacheable ? "miss" : "bypass";
     if (edgeCache) {
-      let cached = null;
-      try { cached = await edgeCache.match(cacheKey); }
-      catch { /* A cache outage falls back to D1. */ }
+      const cached = await matchPublicCache(edgeCache, cacheKey);
       if (cached) {
         usage.cache = "hit";
         const response = new Response(cached.body, cached);
@@ -832,10 +852,25 @@ export async function onRequestGet(context) {
     metadataUrl.searchParams.set("catalog", JSON.stringify(publicStatsRows.map(row =>
       [row.archive_key, row.content_kind]).sort((a, b) => a[0].localeCompare(b[0]))));
     const metadataKey = new Request(metadataUrl.toString());
+    const jumpKey = rankRequested && metadataCache && !liveEnd && Number.isSafeInteger(initialRank.revision)
+      ? jumpCacheKey(cacheKey, initialRank.revision, publicStatsRows) : null;
     let cachedMetadata = null;
     if (metadataCache) {
+      const [entry, jump] = await Promise.all([
+        matchPublicCache(metadataCache, metadataKey),
+        jumpKey ? matchPublicCache(metadataCache, jumpKey) : null,
+      ]);
+      if (jumpKey) usage.cache = "rank-miss";
+      const remaining = Number(jump?.headers.get("x-tc-expires-at")) - Date.now();
+      if (jump?.status === 200 && remaining > 0 && remaining <= JUMP_TTL_SECONDS * 1000) {
+        usage.cache = "rank-hit";
+        const response = new Response(jump.body, jump);
+        response.headers.set("cache-control", "no-store");
+        response.headers.set("x-tc-cache", usage.cache);
+        response.headers.set("x-tc-expires-at", String(Date.now()));
+        return response;
+      }
       try {
-        const entry = await metadataCache.match(metadataKey);
         const value = entry ? await entry.json() : null;
         if (value && Array.isArray(value.sources) && Array.isArray(value.runs)
             && Number.isFinite(value.expires_at) && value.expires_at > Date.now()
@@ -978,10 +1013,12 @@ export async function onRequestGet(context) {
       upvotes, comments, qualifies_by, fetched_at, first_seen_at, last_seen_at,
       status, id AS cursor_id`;
     let batchResults;
+    let rankedRevision;
     if (rankRequested) {
       const ranked = await readRankedPage(db, relevantStatsRows.map(row => row.archive_key),
         allArchives ? excludedArchives : null, requestedPage, pageSize, columns, batchStatements, initialRank);
       if (!ranked) return rankUnavailable();
+      rankedRevision = ranked.revision;
       batchResults = ranked.results;
       page = ranked.page;
       totalPosts = ranked.total;
@@ -1141,6 +1178,16 @@ export async function onRequestGet(context) {
     response.headers.set("x-tc-expires-at", String(Date.now() + responseTtl * 1000));
     if (edgeCache) {
       await storePublicCache(edgeCache, cacheKey, response.clone(), context);
+    } else if (jumpKey && page === requestedPage && rankedRevision === initialRank.revision) {
+      const now = Date.now();
+      const ttl = Math.min(JUMP_TTL_SECONDS, cachedMetadata
+        ? Math.floor((cachedMetadata.expires_at - now) / 1000) : JUMP_TTL_SECONDS);
+      if (ttl > 0) {
+        const copy = response.clone();
+        copy.headers.set("cache-control", `public, max-age=${ttl}, s-maxage=${ttl}`);
+        copy.headers.set("x-tc-expires-at", String(now + ttl * 1000));
+        await storePublicCache(metadataCache, jumpKey, copy, context);
+      }
     }
     return response;
   } catch (error) {

@@ -479,7 +479,7 @@ async function loadArchive() {
   const controller = new AbortController();
   state.activeRequest = controller;
   const rankJump = state.rankJump && state.page > QUICK_PAGE_COUNT && !state.cursor && !filteredArchiveRequest();
-  const bypassCache = archiveCacheBypassActive() || state.page === Number.MAX_SAFE_INTEGER;
+  const bypassCache = archiveCacheBypassActive();
   const bootstrap = consumeArchiveBootstrap(bypassCache);
   if (bootstrap && !bootstrap.fresh) archiveBootstrapSnapshot = bootstrap;
   // A displayed snapshot is not a fresh cache entry: always revalidate it.

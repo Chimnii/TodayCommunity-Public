@@ -119,7 +119,8 @@ test("last-page navigation resolves the live end and saves a durable numbered UR
   }) });
   Object.assign(harness.state, { target: "all", page: Number.MAX_SAFE_INTEGER });
   await harness.loadArchive();
-  assert.equal(harness.calls[0].cache, "no-store");
+  assert.equal(harness.calls[0].cache, "default");
+  assert.equal(harness.calls[0].headers["x-tc-refresh"], undefined);
   assert.equal(harness.state.page, 1702);
   const url = new URL(harness.buildApiUrl(), "https://fixture.invalid");
   assert.equal(url.searchParams.get("page"), "1702");
