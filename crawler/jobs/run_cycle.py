@@ -747,6 +747,7 @@ class CrawlCycle:
         self.source_state.state_metadata.pop("history_gap_cursor", None)
         self.pending_absence = None
         self.absence_recheck_page = None
+        probed_gaps = set()
         while True:
             effective_coverage = self._effective_coverage()
             target_id, target_kind = select_history_target(effective_coverage)
@@ -784,7 +785,11 @@ class CrawlCycle:
                 self.source_state.state_metadata.get("history_page_hint"),
                 default=default_page,
             )
-            if self.config.recent_first and target_kind == "gap" and not summary.scanned_pages:
+            if self.config.recent_first and target_kind == "gap" and target_id not in probed_gaps:
+                # A later gap can be dozens of pages away from the last
+                # repair. Use a valid bracket once per target. A repeat
+                # attempt keeps the ordinary recheck hint.
+                probed_gaps.add(target_id)
                 page_hint = self._recent_gap_hint(target_id, page_hint)
             try:
                 if target_id is None:
@@ -1246,7 +1251,7 @@ class CrawlCycle:
             summary.stop_reason = exc.reason
             raise
         self._update_summary(summary, snapshot)
-        if self.config.recent_first and summary.run_type == "finalize_recent":
+        if self.config.recent_first and summary.run_type in {"finalize_recent", "backfill_history"}:
             self._recent_id_ranges.pop(page, None)
             if snapshot.coverage_ordered and snapshot.navigation_valid and snapshot.posts:
                 ids = [int(post.external_post_id) for post in snapshot.posts]
@@ -1730,6 +1735,9 @@ class CrawlCycle:
             "error": error,
             "phases": [asdict(item) for item in summaries],
         }
+        if (self.config.recent_first and self.mode == CYCLE_MODE_BACKFILL and self.client
+                and status in {"partial", "completed"} and self.coverage):
+            result["recent_coverage"] = recent_coverage_sample(self.coverage, self.coverage_absences)
         if self.client:
             usage = d1_usage_summary(self.client, self._d1_usage_start)
             if usage is not None:
@@ -1782,6 +1790,30 @@ def interval_reaches_older_coverage(
         and interval.newest_post_id >= target.oldest_post_id - 1
         for interval in intervals
     )
+
+
+def recent_coverage_sample(intervals, absences):
+    """Count unresolved ID spans below the observed head, never missing posts.
+
+    Clip to the scanned frontier on both sides. Confirmed absences can fill
+    interior IDs but cannot expand either boundary. This is diagnostic only.
+    """
+    if not intervals:
+        return None
+    high = max(row.newest_post_id for row in intervals)
+    low = max(high - 4095, min(row.oldest_post_id for row in intervals))
+    cursor = low
+    gaps = remaining = 0
+    for row in normalize_effective_coverage(intervals, absences):
+        if row.newest_post_id < low:
+            continue
+        if row.oldest_post_id > high:
+            break
+        if row.oldest_post_id > cursor:
+            gaps += 1
+            remaining += row.oldest_post_id - cursor
+        cursor = row.newest_post_id + 1
+    return {"id_window": high - low + 1, "open_gaps": gaps, "unchecked_ids": remaining}
 
 
 def select_history_target(

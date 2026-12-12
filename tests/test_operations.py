@@ -141,14 +141,21 @@ class OperationsTest(unittest.TestCase):
              'committed_intervals': 36, 'unordered_pages': [7121, 7122, 7121]},
             {'run_type': 'backfill_history', 'status': 'partial', 'stop_reason': 'request_timeout_budget',
              'committed_intervals': 88}]}
+        row['recent_coverage'] = {'id_window': 4096, 'open_gaps': 0, 'unchecked_ids': 0,
+                                  'data': 'unsent'}
         self.add(0, 'finalize', {'status': 'partial', 'results': [row]})
         state = self.state('finalize')
         self.assertEqual(state['pipeline']['status'], 'partial')
         self.assertEqual(state[key]['status'], 'partial')
         self.assertEqual((state[key]['intervals'], state[key]['unordered']), (36, 2))
+        self.assertEqual((state[key]['id_window'], state[key]['open_gaps'], state[key]['unchecked_ids']),
+                         (4096, 0, 0))
+        self.assertNotIn('unsent', str(state))
         self.assertNotIn('7121', str(state))
         self.add(1, 'finalize', {'status': 'failed', 'results': [{**row, 'persistence_error': 'PRIVATE'}]})
         self.assertEqual(self.state('finalize')[key]['status'], 'failure')
+        self.assertNotIn('id_window', self.state('finalize')[key])
+        self.assertNotIn('unchecked_ids', self.state('finalize')[key])
         self.add(2, 'finalize', {'status': 'failed', 'results': [{'target': key, 'status': 'failed'}]})
         self.assertNotIn('intervals', self.state('finalize')[key])
         self.assertNotIn('unordered', self.state('finalize')[key])

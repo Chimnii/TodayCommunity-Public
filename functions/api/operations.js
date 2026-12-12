@@ -27,6 +27,12 @@ function clocks(row) {
       progress.reports = event.reports;
     }
     if (row.lane === "finalize" && sources.includes(source)) {
+      const { open_gaps, unchecked_ids, id_window } = event;
+      if ([open_gaps, unchecked_ids, id_window].every(Number.isSafeInteger) &&
+          open_gaps >= 0 && open_gaps <= unchecked_ids && unchecked_ids < id_window && id_window <= 4096 &&
+          Boolean(open_gaps) === Boolean(unchecked_ids)) {
+        Object.assign(progress, { open_gaps, unchecked_ids, id_window });
+      }
       for (const key of ["intervals", "unordered"]) {
         if (Number.isSafeInteger(event[key]) && event[key] >= 0 && event[key] <= 10000) progress[key] = event[key];
       }

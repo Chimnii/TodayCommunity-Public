@@ -20,6 +20,7 @@ from crawler.jobs.run_cycle import (
     CrawlCycle,
     CycleConfig,
     finalization_eligibility_is_id_suffix,
+    recent_coverage_sample,
     select_history_target,
     status_requires_failure_exit,
 )
@@ -312,6 +313,40 @@ class CrawlCycleTests(unittest.TestCase):
         self.assertEqual(cycle._recent_gap_hint(1601700, 140), 140)
         self.assertEqual(cycle.coverage, [])
         self.assertEqual(cycle.coverage_absences, [])
+
+    def test_successive_gap_probes_each_use_fresh_brackets_not_copied_intervals(self):
+        key = "dcinside-singularity"
+        settings = replace(config(), recent_first=True)
+        old = "2026-07-15 20:56:00"
+        pages = {3: page_html(row(100, old), row(99, old)),
+                 7: page_html(row(60, old), row(59, old))}
+        fetch = MappingFetcher(pages)
+        cycle = CrawlCycle(target=get_target(key), config=settings, runtime=runtime(settings),
+                           fetcher=fetch, cycle_started_at=FIXED_NOW, mode=CYCLE_MODE_BACKFILL)
+        cycle.coverage = [CoverageInterval(key, a, b) for a, b in [(20, 58), (61, 98), (101, 120)]]
+        cycle._recent_id_ranges = {2: (101, 120), 4: (85, 98), 6: (61, 67), 8: (50, 58)}
+        cycle.source_state.state_metadata["history_page_hint"] = 140
+        self.assertEqual(recent_coverage_sample(cycle.coverage, []),
+                         {"id_window": 101, "open_gaps": 2, "unchecked_ids": 4})
+        summary = cycle._run_historical_backfill()
+        self.assertEqual(fetch.requested_pages, [3, 7])
+        self.assertEqual((summary.committed_intervals, summary.deleted_posts), (2, 0))
+        self.assertEqual(summary.stop_reason, "historical_extension_paused")
+        self.assertEqual(recent_coverage_sample(cycle.coverage, []),
+                         {"id_window": 101, "open_gaps": 0, "unchecked_ids": 0})
+
+    def test_recent_coverage_counts_clipped_holes_without_claiming_a_post_count(self):
+        key = "dcinside-singularity"
+        self.assertIsNone(recent_coverage_sample([], []))
+        intervals = [CoverageInterval(key, a, b) for a, b in
+                     [(12000, 12000), (7922, 11997), (1, 3), (7907, 7920)]]
+        absences = [CoverageAbsence(key, v, 1, 2, v + 1, v - 1) for v in (7921, 11998, 12001)]
+        self.assertEqual(recent_coverage_sample(intervals, []),
+                         {"id_window": 4096, "open_gaps": 3, "unchecked_ids": 5})
+        self.assertEqual(recent_coverage_sample(intervals, absences),
+                         {"id_window": 4096, "open_gaps": 2, "unchecked_ids": 3})
+        self.assertEqual(recent_coverage_sample([CoverageInterval(key, 1, 3)], absences),
+                         {"id_window": 3, "open_gaps": 0, "unchecked_ids": 0})
 
     def test_bumped_cutoff_probe_never_proves_an_end_or_a_gap(self):
         fresh = "2026-07-16 20:58:00"

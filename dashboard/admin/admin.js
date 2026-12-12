@@ -343,6 +343,16 @@ function renderOperations(report) {
   });
   root.append(opsTable(["출처", "최근 확인 글 시각", "경과", "직전 검사", "제목", "본문 / 선정 / 발행"], dc),
     opsElement("p", "시각은 최종 검사로 확인한 가장 최근 글 기준입니다. 순서가 불분명한 페이지는 확인을 보류하므로 그 이전에도 미확인 구간이 남을 수 있습니다."));
+  const gaps = report.dc.flatMap(({ source_key: key }) => {
+    const sample = lastCheck.get(key);
+    if (!sample?.id_window) return [];
+    const count = sample.unchecked_ids ? `${number(sample.open_gaps)}구간의 번호 ${number(sample.unchecked_ids)}개 미확인` : "미확인 구간 없음";
+    return [`${sourceNames[key] || key} · 직전 검사 범위의 최근 번호 ${number(sample.id_window)}개 중 ${count}`];
+  });
+  if (gaps.length) {
+    for (const line of gaps) root.append(opsElement("p", line));
+    root.append(opsElement("p", "번호 사이에 삭제 글이나 결번도 있을 수 있어요. 실제로 빠진 글 수는 알 수 없습니다."));
+  }
   const ai = new Map(report.ai.map(item => [item.source_key.replace(/^ai-practice-/, ""), item]));
   const data = [];
   const problems = [];
