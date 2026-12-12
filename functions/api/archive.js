@@ -28,6 +28,7 @@ const TARGET_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TOPIC_TREND_STATES = new Set(["new", "rising", "active"]);
 
 const SORT_COLUMNS = {
+  added: "id",
   created_at: "created_at",
   first_published_at: "first_published_at",
   upvotes: "upvotes",
@@ -245,6 +246,7 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) 
 function buildOrderClause(sort, direction = "next", id = "id") {
   const primaryColumn = SORT_COLUMNS[sort] ?? SORT_COLUMNS.created_at;
   const order = direction === "previous" ? "ASC" : "DESC";
+  if (sort === "added") return `${id} ${order}`;
   if (isDateSort(primaryColumn)) {
     return `${primaryColumn} ${order}, ${id} ${order}`;
   }
@@ -384,7 +386,7 @@ function decodeCursor(rawValue, expectedSignature, sort) {
     const binary = atob(padded);
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
     const payload = JSON.parse(new TextDecoder().decode(bytes));
-    const expectedKeyLength = isDateSort(sort) ? 2 : 3;
+    const expectedKeyLength = sort === "added" ? 1 : isDateSort(sort) ? 2 : 3;
     if (
       payload?.version !== 1 ||
       !["next", "previous"].includes(payload.direction) ||
@@ -400,6 +402,10 @@ function decodeCursor(rawValue, expectedSignature, sort) {
     }
 
     const id = Number(payload.key.at(-1));
+    if (sort === "added") {
+      if (!Number.isSafeInteger(id) || id < 1 || id !== payload.key[0]) return false;
+      return { direction: payload.direction, page: payload.page, key: [id], inclusive: payload.inclusive === true };
+    }
     const createdAt = String(payload.key.at(-2) || "");
     const metric = isDateSort(sort) ? null : Number(payload.key[0]);
     if (
@@ -447,6 +453,7 @@ function buildCursorBoundary(sort, cursor) {
 
 function cursorKeyForRow(row, sort) {
   const id = Number(row.cursor_id);
+  if (sort === "added") return [id];
   const createdAt = String(row.created_at || "");
   return isDateSort(sort)
     ? [String(row[SORT_COLUMNS[sort]] || ""), id]
@@ -463,6 +470,45 @@ function makeCursor(direction, page, row, sort, signature, inclusive = false) {
     key: cursorKeyForRow(row, sort),
     ...(inclusive ? { inclusive: true } : {}),
   });
+}
+
+// SQLite merges sorted ID groups, with at most 256 IDs per partial sort.
+// Only live, public rows in the requested archive can become boundaries.
+// Do not expose a stored ID list or a client's local reading history.
+function addedWindow(archives, at, direction, limit, selection, probe = false) {
+  const bindings = [];
+  const asc = direction === "previous";
+  const order = asc ? "ASC" : "DESC";
+  const op = asc ? ">" : "<";
+  if (!archives.length) return { sql: `SELECT ${selection} FROM posts WHERE 0`, bindings };
+  // Bound the rowid seek even if a formerly busy board goes quiet.
+  if (probe) {
+    const edge = at ? "?" : `(SELECT ${asc ? "MIN" : "MAX"}(id) FROM posts)`;
+    if (at) bindings.push(at.key[0], at.key[0]);
+    bindings.push(...archives);
+    return { bindings, sql: `SELECT ${selection} FROM posts NOT INDEXED
+      WHERE id ${asc ? "<" : ">"} ${edge} ${asc ? "+" : "-"} 1024
+        ${at ? `AND id ${op}${at.inclusive ? "=" : ""} ?` : ""}
+        AND status='active' AND archive_key IN (
+          SELECT archive_key FROM archives WHERE is_public=1 AND archive_key IN (${archives.map(() => "?").join(",")})
+        ) ORDER BY id ${order} LIMIT ${limit}` };
+  }
+  const branches = archives.map(key => {
+    bindings.push(key);
+    if (at) bindings.push(Math.floor(at.key[0] / 256), at.key[0]);
+    bindings.push(key);
+    return `SELECT b.bucket AS part, posts.id AS lookup_id
+      FROM archive_arrival_groups b CROSS JOIN json_each(b.ids) j
+      CROSS JOIN posts ON posts.id=j.value
+      WHERE b.archive_key=? AND posts.status='active' AND posts.archive_key=b.archive_key
+        AND b.bucket=posts.id/256 AND j.key=CAST(posts.id%256 AS TEXT)
+        ${at ? `AND b.bucket ${op}= ? AND posts.id ${op}${at.inclusive ? "=" : ""} ?` : ""}
+        AND EXISTS(SELECT 1 FROM archives WHERE archive_key=? AND is_public=1)`;
+  });
+  return { bindings, sql: `SELECT ${selection} FROM posts WHERE posts.id IN (
+    SELECT lookup_id FROM (${branches.join(" UNION ALL ")}
+      ORDER BY part ${order},lookup_id ${order} LIMIT ${limit})
+    ) ORDER BY posts.id ${order} LIMIT ${limit}` };
 }
 
 // A quick number denotes the same bounded windows as following Next. When
@@ -982,7 +1028,8 @@ export async function onRequestGet(context) {
     const reversePage = !rankRequested && !cursor && !filteredMode && page > 1 && reverseOffset < offset;
     const direction = cursor?.direction ?? (reversePage ? "previous" : "next");
     const visibleLimit = reversePage ? Math.min(pageSize, Math.max(0, totalPosts - offset)) : pageSize;
-    const shallowSkip = !rankRequested && sequentialMode && !filteredMode && !cursor && !reversePage ? offset : 0;
+    const shallowSkip = !rankRequested && (sequentialMode || sort === "added") && !filteredMode && !cursor
+      ? (reversePage ? reverseOffset : offset) : 0;
     const candidateLimit = filteredMode ? MAX_SCAN_ROWS : shallowSkip + visibleLimit + 1;
     const communityArchive = archive.content_kind === "community";
     if (!communityArchive && topicId > 0) {
@@ -1091,6 +1138,7 @@ export async function onRequestGet(context) {
     let batchResults;
     let rankedRevision;
     let filterStatement;
+    let probeArrivals = false;
     let firstLimit = candidateLimit;
     if (rankRequested) {
       const ranked = await readRankedPage(db, relevantStatsRows.map(row => row.archive_key),
@@ -1102,14 +1150,21 @@ export async function onRequestGet(context) {
       totalPosts = ranked.total;
       exactTotalPages = Math.ceil(totalPosts / pageSize);
       offset = (page - 1) * pageSize;
-    } else if (sequentialMode) {
+    } else if (sequentialMode || sort === "added") {
       const filter = buildCandidateFilter(query, minUpvotes, minComments, subject, topicId);
       // SQLite merges the ordered archive index scans up to one shared limit. Private and
       // excluded rows must never become an exposed continuation boundary.
       const candidateArchives = allArchives ? relevantStatsRows.map((row) => row.archive_key) : [target];
       const order = buildOrderClause(sort, direction, filteredMode ? "id" : "cursor_id");
       const selection = filteredMode ? columns.replace("id AS cursor_id", "id") : columns;
-      filterStatement = (at, limit) => {
+      filterStatement = (at, limit, probe = false) => {
+        if (sort === "added") {
+          const source = addedWindow(candidateArchives, at, direction, limit, selection, probe);
+          if (!filteredMode) return db.prepare(source.sql).bind(...source.bindings);
+          return db.prepare(`WITH candidates AS NOT MATERIALIZED (${source.sql})
+            SELECT ${columns}, CASE WHEN ${filter.sql} THEN 1 ELSE 0 END AS matches_filter
+            FROM candidates AS posts ORDER BY ${order}`).bind(...source.bindings, ...filter.bindings);
+        }
         const bound = buildCursorBoundary(sort, at);
         const bindings = [];
         const queries = candidateArchives.map(archiveKey => {
@@ -1134,7 +1189,10 @@ export async function onRequestGet(context) {
       if (filteredMode && !query && !topicId && !subject) {
         firstLimit = Math.min(MAX_SCAN_ROWS, Math.max(96, (Math.max(page, seek) - page + 1) * pageSize * 2 + 1));
       }
-      batchStatements.push(filterStatement(cursor, firstLimit));
+      probeArrivals = sort === "added" && !filteredMode && candidateArchives.length > 0 &&
+        firstLimit <= 101 && totalPosts >= firstLimit &&
+        totalPosts * 8 >= publicStatsRows.reduce((sum, row) => sum + normalizeCount(row.active_post_count), 0);
+      batchStatements.push(filterStatement(cursor, firstLimit, probeArrivals));
     } else {
       batchStatements.push(db.prepare(`
         SELECT ${columns} FROM posts WHERE archive_key = ? AND status = 'active'
@@ -1146,7 +1204,12 @@ export async function onRequestGet(context) {
     batchResults ??= await db.batch(batchStatements);
     const sourceResult = batchResults[0];
     const runResult = batchResults[1];
-    const requestedPostResult = batchResults[requestedPostIndex];
+    let requestedPostResult = batchResults[requestedPostIndex];
+    // A sparse rowid range says nothing about the end of the archive.
+    // Discard it entirely and use one fresh visibility-checked result.
+    if (probeArrivals && requestedPostResult.results.length < firstLimit) {
+      requestedPostResult = await filterStatement(cursor, firstLimit).all();
+    }
     const selectedTopicResult = selectedTopicIndex >= 0
       ? batchResults[selectedTopicIndex]
       : null;

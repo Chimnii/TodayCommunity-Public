@@ -395,7 +395,7 @@ function filterRequestHarness() {
   const requests = [];
   let saves = 0;
   const runtime = vm.createContext({
-    document: { querySelector: () => ({ value: "" }) },
+    document: { querySelector: () => ({ value: "", setAttribute(key, value) { this[key] = value; } }) },
     URLSearchParams,
     window: {
       clearTimeout(id) { timers.delete(id); },
@@ -415,7 +415,7 @@ function filterRequestHarness() {
     elements.sortSelect.value = state.sortBy;
     elements.pageSizeSelect.value = state.pageSize;
     globalThis.filterReview = { state, elements, buildApiUrl, handleFilterControlUpdate,
-      handleSearchCompositionStart, handleSearchCompositionEnd };
+      handleSearchCompositionStart, handleSearchCompositionEnd, syncAddedOrder, normalizeContentState };
   `, runtime);
   return {
     ...runtime.filterReview, requests,
@@ -423,6 +423,24 @@ function filterRequestHarness() {
     flush() { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); },
   };
 }
+
+test("added order works for community and game listings and stays off AI and favorites", () => {
+  const app = filterRequestHarness();
+  for (const target of ["dcinside-singularity", "all", "game-news", "ai-practice", "favorites"]) {
+    app.state.target = target;
+    app.state.sortBy = "added";
+    app.normalizeContentState();
+    app.syncAddedOrder();
+    const supported = !["ai-practice", "favorites"].includes(target);
+    assert.equal(app.elements.addedOrder.hidden, !supported);
+    assert.equal(app.elements.sortAddedOption.disabled, !supported);
+    if (supported) {
+      assert.equal(app.state.sortBy, "added");
+      assert.equal(app.elements.addedOrder["aria-pressed"], "true");
+      assert.match(app.buildApiUrl(), /sort=added/);
+    } else if (target === "ai-practice") assert.equal(app.state.sortBy, "first_published_at");
+  }
+});
 
 function hiddenCountHarness() {
   const pending = [];

@@ -136,7 +136,7 @@ const DEFAULT_STATE = Object.freeze({
   cursor: "",
   rankJump: false,
 });
-const VALID_SORTS = new Set(["created_at", "first_published_at", "upvotes", "comments"]);
+const VALID_SORTS = new Set(["created_at", "first_published_at", "added", "upvotes", "comments"]);
 const VALID_PAGE_SIZES = new Set([20, 30, 50, 100]);
 const DESKTOP_SUBJECT_PREVIEW_LENGTH = 5;
 const MOBILE_SUBJECT_PREVIEW_LENGTH = 5;
@@ -213,6 +213,8 @@ const elements = {
   intro: document.querySelector("#archive-intro"),
   introToggle: document.querySelector("#intro-toggle"),
   readingSummary: document.querySelector("#reading-summary"),
+  addedOrder: document.querySelector("#added-order"),
+  sortAddedOption: document.querySelector('#sort-select option[value="added"]'),
   filterToggleLabel: document.querySelector("#filter-toggle-label"),
   archiveTabs: document.querySelector("#archive-tabs"),
   sourceDescription: document.querySelector("#source-description"),
@@ -600,7 +602,7 @@ async function loadArchive() {
     state.dataSource = "live";
     archiveBootstrapSnapshot = null;
     if (reading && state.target !== FAVORITES_TARGET && !filteredArchiveRequest() &&
-        state.sortBy === defaultSortForTarget() && Number(payload.pagination?.page) === 1) {
+        [defaultSortForTarget(), "added"].includes(state.sortBy) && Number(payload.pagination?.page) === 1) {
       reading.observe(state.target, payload.posts || []);
     }
 
@@ -820,11 +822,25 @@ function normalizeContentState() {
   }
   state.minUpvotes = 0;
   state.minComments = 0;
-  state.sortBy = defaultSortForTarget();
+  if (state.sortBy !== "added" || state.target === AI_PRACTICE_TARGET) state.sortBy = defaultSortForTarget();
   state.topicId = 0;
 }
 
+function syncAddedOrder() {
+  const supported = state.target !== AI_PRACTICE_TARGET && state.target !== FAVORITES_TARGET;
+  if (elements.sortAddedOption) {
+    elements.sortAddedOption.hidden = !supported;
+    elements.sortAddedOption.disabled = !supported;
+  }
+  if (!elements.addedOrder) return;
+  const active = state.sortBy === "added";
+  elements.addedOrder.hidden = !supported;
+  elements.addedOrder.setAttribute("aria-pressed", String(active));
+  elements.addedOrder.title = active ? "최신순으로 돌아가기" : "작성일과 관계없이 최근 추가된 글부터 보기";
+}
+
 function applyContentKindMode() {
+  syncAddedOrder();
   elements.filterShell.hidden = state.target === FAVORITES_TARGET;
   elements.runsOpen.hidden = state.target === FAVORITES_TARGET;
   const articleMode = isArticleArchive();
@@ -901,7 +917,7 @@ function applyContentKindMode() {
   if (articleMode) {
     elements.upvotesInput.value = "0";
     elements.commentsInput.value = "0";
-    elements.sortSelect.value = defaultSortForTarget();
+    elements.sortSelect.value = state.sortBy === "added" && !aiPractice ? "added" : defaultSortForTarget();
   }
   renderColumnHeaders(mixedMode);
 }
@@ -3109,6 +3125,9 @@ function goToCursor(cursor, page) {
 }
 
 function comparePosts(left, right) {
+  if (state.sortBy === "added") {
+    return normalizePositiveNumber(right.post_id, 0) - normalizePositiveNumber(left.post_id, 0);
+  }
   if (state.sortBy === "first_published_at") {
     return compareDate(right.first_published_at, left.first_published_at)
       || normalizePositiveNumber(right.post_id, 0) - normalizePositiveNumber(left.post_id, 0);
@@ -3145,6 +3164,10 @@ function compareExternalId(left, right) {
 
 function bindEvents() {
   bindReadingControls();
+  elements.addedOrder?.addEventListener("click", () => {
+    elements.sortSelect.value = elements.sortSelect.value === "added" ? defaultSortForTarget() : "added";
+    scheduleFilterUpdate();
+  });
   elements.searchInput.addEventListener("compositionstart", handleSearchCompositionStart);
   elements.searchInput.addEventListener("compositionend", handleSearchCompositionEnd);
   elements.searchInput.addEventListener("input", () => {
@@ -3317,6 +3340,7 @@ function scheduleFilterUpdate() {
     const previousKey = archiveFilterKey();
     const previousCursor = state.cursor;
     readStateFromControls();
+    syncAddedOrder();
     const shouldSaveArchiveFilter = state.pendingArchiveFilterSave;
     state.pendingArchiveFilterSave = false;
     if (archiveFilterKey() === previousKey) {
@@ -3799,6 +3823,7 @@ function readStateFromControls() {
 }
 
 function writeStateToControls() {
+  syncAddedOrder();
   elements.searchInput.value = state.search;
   setSubjectControlValue(state.subject);
   elements.upvotesInput.value = String(state.minUpvotes);

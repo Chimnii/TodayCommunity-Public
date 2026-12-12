@@ -145,6 +145,14 @@
                   <path d="M14 3h7v7M21 3l-11 11M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" />
                 </svg>
               </a>
+              <button id="added-order" type="button" aria-pressed="false" hidden
+                title="작성일과 관계없이 최근 추가된 글부터 보기">
+                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none"
+                  stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="8" cy="8" r="6.25" /><path d="M8 4.3V8l2.7 1.6" />
+                </svg>
+                추가순
+              </button>
             </div>
             <p id="result-count" aria-live="polite">목록을 불러오는 중입니다.</p>
             <p id="reading-summary" aria-live="polite" title="지난 방문 이후 이 페이지에 새로 수집된 글" data-nosnippet hidden></p>
@@ -241,6 +249,7 @@
                   <select id="sort-select" name="sort">
                     <option value="first_published_at" hidden disabled>새로 추가된 순</option>
                     <option value="created_at">최신순</option>
+                    <option value="added">추가순</option>
                     <option value="upvotes">추천순</option>
                     <option value="comments">댓글순</option>
                   </select>

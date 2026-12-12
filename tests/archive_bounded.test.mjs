@@ -77,9 +77,10 @@ test("retiring Zeus hides its preserved rows and metadata from direct and combin
 test("real SQL traverses tied keys both ways without gaps or duplicates for every sort", async () => {
   const data = fixture();
   try {
-    for (const sort of ["created_at", "upvotes", "comments"]) {
+    for (const sort of ["created_at", "added", "upvotes", "comments"]) {
       const params = new URLSearchParams({ q: "post", sort, page_size: "30" });
-      const expected = data.sqlite.prepare(`SELECT external_post_id FROM posts WHERE title='post' ORDER BY ${sort} DESC, ${sort === "created_at" ? "" : "created_at DESC,"} id DESC`).all().map((row) => row.external_post_id);
+      const by = sort === "added" ? "id DESC" : `${sort} DESC, ${sort === "created_at" ? "" : "created_at DESC,"} id DESC`;
+      const expected = data.sqlite.prepare(`SELECT external_post_id FROM posts WHERE title='post' ORDER BY ${by}`).all().map((row) => row.external_post_id);
       let page = (await request(data, params)).body;
       const collected = [];
       for (let step = 0; step < 60; step += 1) {
@@ -100,6 +101,89 @@ test("real SQL traverses tied keys both ways without gaps or duplicates for ever
       assert.doesNotMatch(query.sql, /OFFSET/i);
     }
   } finally { data.sqlite.close(); }
+});
+
+test("added order groups initialize without touching posts, follow moves and ignore stale IDs", async t => {
+  const data = fixture(130);
+  t.after(() => data.sqlite.close());
+  const migration = await readFile(new URL("../cloudflare/migrations/033_archive_arrivals.sql", import.meta.url), "utf8");
+  data.sqlite.exec(`DROP TRIGGER archive_arrival_insert; DROP TRIGGER archive_arrival_delete;
+    DROP TRIGGER archive_arrival_move; DROP TABLE archive_arrival_groups;
+    UPDATE posts SET created_at='2021-10-01T00:00:00Z' WHERE id=130;`);
+  const snapshot = data.sqlite.prepare("SELECT * FROM posts ORDER BY id").all();
+  data.sqlite.exec(migration);
+  data.sqlite.exec(migration);
+  assert.deepEqual(data.sqlite.prepare("SELECT * FROM posts ORDER BY id").all(), snapshot);
+  assert.equal((await request(data, "")).body.posts[0].post_id, 129);
+  assert.equal((await request(data, "sort=added")).body.posts[0].post_id, 130);
+  data.sqlite.exec(`DELETE FROM posts WHERE id=129;
+    UPDATE posts SET status='hidden' WHERE id=128;
+    UPDATE posts SET archive_key='game-news',id=4096 WHERE id=130;
+    UPDATE archive_stats SET active_post_count=127 WHERE archive_key='dcinside-singularity';
+    UPDATE archive_stats SET active_post_count=1 WHERE archive_key='game-news';`);
+  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM archive_arrival_groups,json_each(ids)").get().n, 129);
+  assert.equal((await request(data, "target=all&sort=added")).body.posts[0].post_id, 4096);
+  data.sqlite.exec(`INSERT INTO archive_arrival_groups VALUES ('dcinside-singularity',16,'{"0":4096,"1":1}');
+    UPDATE archive_arrival_groups SET ids=json_set(ids,'$."0"',3)
+      WHERE archive_key='dcinside-singularity' AND bucket=0;`);
+  const { body } = await request(data, "target=all&sort=added&exclude_archive=game-news");
+  assert.deepEqual(body.posts.map(p => p.post_id), Array.from({ length: 30 }, (_, i) => 127-i));
+  assert.equal((await request(data, "target=game-news&sort=added")).body.posts[0].post_id, 4096);
+  data.sqlite.exec("DELETE FROM posts WHERE id=4096");
+  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM archive_arrival_groups WHERE archive_key='game-news'").get().n, 0);
+});
+
+test("an underfilled added-order probe is discarded, including rows hidden before the fallback", async t => {
+  const data = fixture(601);
+  t.after(() => data.sqlite.close());
+  data.sqlite.exec("UPDATE posts SET id=id+100000 WHERE id>595");
+  const prepare = data.db.prepare;
+  let probes = 0;
+  data.db.prepare = (sql, values) => {
+    if (!sql.includes("FROM posts NOT INDEXED")) return prepare(sql, values);
+    return { bind(...args) { return { async all() {
+      const partial = await prepare(sql).bind(...args).all();
+      probes++;
+      assert.equal(partial.results.length, 6);
+      data.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=100600");
+      return partial;
+    } }; } };
+  };
+  const { body } = await request(data, "sort=added");
+  assert.equal(probes, 1);
+  assert.equal(body.posts.length, 30);
+  assert.deepEqual(body.posts.slice(0, 6).map(p => p.post_id), [100601, 100599, 100598, 100597, 100596, 595]);
+  assert.ok(body.pagination.next_cursor);
+  assert.equal(data.queries.filter(q => q.sql.includes("archive_arrival_groups")).length, 1);
+});
+
+test("added order opens quick numbers, reverse end and sort-bound continuations without offset", async t => {
+  for (const count of [118, 1219]) {
+    const data = fixture(count);
+    t.after(() => data.sqlite.close());
+    for (const size of [20, 30, 50, 100]) {
+      const last = Math.ceil(count/size);
+      const base = `sort=added&page_size=${size}`;
+      for (const page of new Set([1, 2, Math.min(3, last), Math.min(5, last), last])) {
+        const { body } = await request(data, `${base}&page=${page}`);
+        const start = count-(page-1)*size;
+        assert.deepEqual(body.posts.map(p => p.post_id), Array.from({ length: Math.min(size, start) }, (_, i) => start-i));
+        if (body.pagination.next_cursor) {
+          const params = new URLSearchParams(base);
+          params.set("cursor", body.pagination.next_cursor);
+          const { body: next } = await request(data, params);
+          assert.equal(next.posts[0].post_id, start-size);
+          params.set("sort", "created_at");
+          const response = await onRequestGet({ request: new Request(`https://example.com/api/archive?${params}`), env: { DB: data.db } });
+          assert.equal(response.status, 400);
+        }
+      }
+    }
+    for (const q of data.queries.filter(q => q.sql.includes("archive_arrival_groups"))) {
+      assert.doesNotMatch(q.sql, /OFFSET/iu);
+      assert.ok(q.rows <= 501);
+    }
+  }
 });
 
 test("combined text search merges archive indexes into one shared window", async (t) => {
@@ -126,7 +210,8 @@ test("one filtered seek returns exactly the ordinary Next windows, including ski
   for (const filters of ["q=post", "q=needle", "q=missing", "q=post&sort=upvotes",
     "min_comments=4&sort=comments", "min_comments=2&min_upvotes=5", "min_upvotes=999",
     "q=needle&target=all&exclude_archive=game-news", "q=post&target=all",
-    "q=needle&target=all&sort=upvotes", "q=needle&target=all&sort=comments"]) {
+    "q=needle&target=all&sort=upvotes", "q=needle&target=all&sort=comments",
+    "q=needle&target=all&sort=added", "q=missing&sort=added", "min_comments=4&sort=added"]) {
     for (const size of [20, 100]) {
       const params = new URLSearchParams(`view=list&page_size=${size}&${filters}`);
       const pages = [null];
@@ -316,6 +401,8 @@ test("all archive scans never expose private, hidden, or excluded candidates", a
 test("archive privacy changes after metadata lookup cannot expose posts or cursor boundaries", async (t) => {
   for (const [name, count, params] of [
     ["all filtered", 600, { target: "all", q: "post" }],
+    ["all added", 600, { target: "all", sort: "added" }],
+    ["single added", 600, { sort: "added", q: "post" }],
     ["all unfiltered", 600, { target: "all" }],
     ["single filtered", 600, { q: "post" }],
     ["single numbered", 600, {}],

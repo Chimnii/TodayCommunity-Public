@@ -365,6 +365,34 @@ a {
   gap: var(--space-2);
 }
 
+#added-order:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 32px;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#added-order:not([hidden]):hover,
+#added-order:not([hidden])[aria-pressed="true"] {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+#added-order:not([hidden])[aria-pressed="true"] {
+  background-color: var(--color-primary);
+  color: var(--color-surface);
+}
+
 .archive-site-link {
   display: inline-flex;
   align-items: center;
@@ -2306,6 +2334,12 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
   .archive-section { margin-top: var(--space-3); }
   .archive-heading { gap: var(--space-2); margin-bottom: var(--space-2); flex-wrap: wrap; }
   .archive-heading h1 { font-size: var(--text-base); }
+  .archive-title-row { gap: var(--space-1); }
+  #added-order:not([hidden]) { min-height: 28px; }
+  @media (max-width: 359px) {
+    #added-order svg { display: none; }
+    #added-order:not([hidden]) { padding-inline: var(--space-1); }
+  }
   .archive-heading p { margin-block: 0; font-size: var(--text-xs); }
   #result-count.is-duplicate-total { display: none; }
   .archive-heading > div:first-child:has(.is-duplicate-total) {
