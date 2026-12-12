@@ -287,6 +287,49 @@ class CrawlCycleTests(unittest.TestCase):
         self.assertEqual(client.query("SELECT * FROM coverage_absences"), [])
         self.assertEqual({x["external_post_id"] for x in client.query("SELECT external_post_id FROM posts")},
                          {"90", "105"})
+        self.assertEqual(cycle.source_state.state_metadata["finalize_page_hint"], 3)
+        # A new request, not the unordered observation above, must authorize
+        # the actual correction. This cycle inherited a much older page hint.
+        cycle.source_state.state_metadata["history_page_hint"] = 140
+        pages[4] = page_html(row(104, "2026-07-15 20:56:00"), row(103, "2026-07-15 20:55:00"))
+        repaired = cycle._run_historical_backfill()
+        self.assertEqual(repaired.pages, [4])
+        self.assertEqual(repaired.committed_intervals, 1)
+        self.assertEqual([(r.oldest_post_id, r.newest_post_id) for r in cycle.coverage], [(101, 105)])
+        self.assertEqual(client.query("SELECT * FROM coverage_absences"), [])
+        self.assertFalse(repaired.target_complete)
+
+    def test_gap_navigation_prefers_current_bracket_and_rejects_conflicting_evidence(self):
+        settings = replace(config(), recent_first=True)
+        cycle = CrawlCycle(target=get_target("dcinside-singularity"), config=settings, runtime=runtime(settings),
+                           fetcher=MappingFetcher({}), cycle_started_at=FIXED_NOW, mode=CYCLE_MODE_BACKFILL)
+        cycle._recent_id_ranges = {37: (1601674, 1601725), 39: (1601560, 1601617)}
+        self.assertEqual(cycle._recent_gap_hint(1601673, 140), 38)
+        self.assertEqual(cycle._recent_gap_hint(1601607, 140), 39)
+        self.assertEqual(cycle._recent_gap_hint(1600001, 140), 140)
+        cycle._recent_id_ranges[42] = (1601690, 1601750)
+        self.assertEqual(cycle._recent_gap_hint(1601673, 140), 140)
+        self.assertEqual(cycle._recent_gap_hint(1601700, 140), 140)
+        self.assertEqual(cycle.coverage, [])
+        self.assertEqual(cycle.coverage_absences, [])
+
+    def test_bumped_cutoff_probe_never_proves_an_end_or_a_gap(self):
+        fresh = "2026-07-16 20:58:00"
+        old = "2026-07-15 20:56:00"
+        pages = {1: page_html(row(205, fresh), row(15, old, upvotes=7), row(204, fresh)),
+                 2: page_html(row(203, fresh), row(202, fresh))}
+        settings = replace(config(), recent_first=True)
+        fetch = MappingFetcher(pages, last_page=2, rendered_pages={4: 2})
+        client = SqliteClient()
+        cycle = CrawlCycle(target=get_target("dcinside-singularity"), config=settings, runtime=runtime(settings),
+                           fetcher=fetch, cycle_started_at=FIXED_NOW, mode=CYCLE_MODE_BACKFILL, client=client)
+        report = cycle._run_recent_finalization()
+        self.assertEqual(report.status, "partial")
+        self.assertFalse(report.target_complete)
+        self.assertEqual(report.committed_intervals, 0)
+        self.assertEqual(cycle.coverage, [])
+        self.assertEqual(cycle.coverage_absences, [])
+        self.assertEqual(client.query("SELECT external_post_id FROM posts"), [{"external_post_id": "15"}])
 
     def test_recent_first_pauses_old_extension_without_marking_history_complete(self):
         settings = replace(config(), recent_first=True)

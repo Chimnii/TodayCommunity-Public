@@ -266,6 +266,10 @@ class CrawlCycle:
         self.summaries: List[PhaseSummary] = []
         self.persistence_warnings: List[str] = []
         self._historical_phase_active = False
+        # Current-cycle navigation hints only. A history check always issues
+        # a new request and verifies the page before using it as evidence.
+        self._recent_id_ranges: Dict[int, tuple[int, int]] = {}
+        self._bumped_cutoff_probe = False
         self.target_board_id = board_id_from_url(target.board_url)
         # Historical exhaustion needs fresh page-1 end-navigation evidence
         # plus proof from the fetched final page. Page 1 can contain notices
@@ -488,7 +492,7 @@ class CrawlCycle:
             return summary
 
         cutoff_page = snapshot.page
-        gap = False
+        gap = self._bumped_cutoff_probe
         while True:
             eligible = self._eligible_posts(snapshot.posts)
             if self.config.recent_first and (not snapshot.coverage_ordered or (gap and not eligible)):
@@ -748,6 +752,8 @@ class CrawlCycle:
             target_id, target_kind = select_history_target(effective_coverage)
             if self.config.recent_first and target_kind in {"frontier", "bootstrap"}:
                 # Keep established intervals, repair interior gaps only.
+                # A previous gap may have been closed in this same pass.
+                summary.target_complete = False
                 summary.stop_reason = "historical_extension_paused"
                 return summary
             frontier_exhausted = is_truthy(
@@ -778,6 +784,8 @@ class CrawlCycle:
                 self.source_state.state_metadata.get("history_page_hint"),
                 default=default_page,
             )
+            if self.config.recent_first and target_kind == "gap" and not summary.scanned_pages:
+                page_hint = self._recent_gap_hint(target_id, page_hint)
             try:
                 if target_id is None:
                     snapshot = self._fetch_backfill_page(page_hint, summary)
@@ -883,6 +891,31 @@ class CrawlCycle:
                     summary.stop_reason = exc.reason
                     return summary
 
+    def _recent_gap_hint(self, target_id: Optional[int], fallback: int) -> int:
+        """Use this scan's ID bracket instead of a page saved hours ago.
+
+        A bracket does not prove continuity or absence. Overlapping or drifting
+        page bounds fall back to ordinary history search. Do not extrapolate
+        into the unobserved frontier.
+        """
+        if target_id is None:
+            return fallback
+        above, below, contains = [], [], []
+        for page, (oldest, newest) in self._recent_id_ranges.items():
+            if oldest > target_id:
+                above.append(page)
+            elif newest < target_id:
+                below.append(page)
+            else:
+                contains.append(page)
+        upper = max(above, default=0)
+        lower = min(below, default=0)
+        if len(contains) == 1 and upper < contains[0] and (not lower or contains[0] < lower):
+            return contains[0]
+        if not contains and 0 < upper < lower:
+            return (upper + lower) // 2
+        return fallback
+
     def _locate_cutoff_page(
         self,
         summary: PhaseSummary,
@@ -923,12 +956,17 @@ class CrawlCycle:
                     exc.coverage_ordered
                     and not self._eligible_posts(exc.posts)
                 ):
+                    if self._bumped_cutoff_probe:
+                        summary.status = "partial"
+                        summary.stop_reason = "page_order_not_coverage_safe"
+                        return None
                     summary.target_complete = True
                     summary.stop_reason = "no_finalizable_posts"
                     return None
                 raise
             visited[page] = snapshot
-            eligible_count = len(self._eligible_posts(snapshot.posts))
+            eligible = self._eligible_posts(snapshot.posts)
+            eligible_count = len(eligible)
 
             if not snapshot.coverage_ordered and eligible_count > 0 and not self.config.recent_first:
                 summary.matched_posts += self._persist_collection_safe_eligible(snapshot.posts)
@@ -936,6 +974,21 @@ class CrawlCycle:
                 self.source_state.state_metadata["finalize_page_hint"] = page
                 return None
 
+            if (
+                self.config.recent_first
+                and not snapshot.coverage_ordered
+                and eligible_count == 1
+                and not snapshot.can_prove_last_page
+                and int(eligible[0].external_post_id) < int(snapshot.posts[-1].external_post_id)
+            ):
+                # A lone old entry promoted above a newer tail is not the
+                # ordinary time boundary. Save it without proving an interval,
+                # then keep locating the boundary by exponential search.
+                self._bumped_cutoff_probe = True
+                summary.status = "partial"
+                summary.stop_reason = "page_order_not_coverage_safe"
+                summary.matched_posts += self._persist_collection_safe_eligible(snapshot.posts)
+                eligible_count = 0
             if 0 < eligible_count < len(snapshot.posts):
                 self.source_state.state_metadata["finalize_page_hint"] = page
                 return snapshot
@@ -1193,6 +1246,11 @@ class CrawlCycle:
             summary.stop_reason = exc.reason
             raise
         self._update_summary(summary, snapshot)
+        if self.config.recent_first and summary.run_type == "finalize_recent":
+            self._recent_id_ranges.pop(page, None)
+            if snapshot.coverage_ordered and snapshot.navigation_valid and snapshot.posts:
+                ids = [int(post.external_post_id) for post in snapshot.posts]
+                self._recent_id_ranges[page] = min(ids), max(ids)
         if not allow_unordered and not snapshot.coverage_ordered:
             raise CoverageOrderUnsafe(snapshot)
         return snapshot
@@ -1513,7 +1571,7 @@ class CrawlCycle:
         summary.scanned_pages += 1
         summary.scanned_posts += len(snapshot.posts)
         summary.pages.append(snapshot.page)
-        if not snapshot.coverage_ordered:
+        if not snapshot.coverage_ordered and snapshot.page not in summary.unordered_pages:
             summary.unordered_pages.append(snapshot.page)
         oldest = canonical_utc(snapshot.oldest_created_at)
         if not summary.oldest_seen_at or oldest < summary.oldest_seen_at:
