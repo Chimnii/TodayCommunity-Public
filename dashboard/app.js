@@ -174,6 +174,8 @@ const state = {
   dataSource: "unknown",
   activeRequest: null,
   filterTimer: null,
+  initializingFilters: false,
+  filtersEdited: false,
   focusPageContentAfterLoad: false,
   focusArchiveTabAfterLoad: false,
   focusTopicAfterLoad: false,
@@ -392,6 +394,7 @@ function bindReadingControls() {
 }
 
 async function initialize() {
+  state.initializingFilters = true;
   hydrateStateFromUrl();
   normalizeContentState();
   applyContentKindMode();
@@ -422,6 +425,10 @@ async function initialize() {
     Object.assign(state, DEFAULT_STATE, { target: DEFAULT_TARGET });
     syncStateToUrl();
   }
+  // SSR controls are already interactive while identity and the saved tab
+  // exclusions are loading. Fold early edits into the first authorized query.
+  state.initializingFilters = false;
+  if (state.filtersEdited) commitFilterControls({ readExclusions: false });
   applyContentKindMode();
   writeStateToControls();
   loadArchive();
@@ -839,7 +846,7 @@ function normalizeContentState() {
 function syncAddedOrder() {
   if (elements.aiMaterial) {
     elements.aiMaterial.hidden = state.target !== AI_PRACTICE_TARGET;
-    elements.aiMaterial.value = state.material;
+    if (!state.filtersEdited) elements.aiMaterial.value = state.material;
   }
   const supported = state.target !== AI_PRACTICE_TARGET && state.target !== FAVORITES_TARGET;
   if (elements.sortAddedOption) {
@@ -1041,7 +1048,8 @@ function renderArchiveFilterControls() {
     const label = ARCHIVE_TAB_LABELS[key] || String(archive.display_name || key);
     return `${key}:${label}`;
   }).join("|");
-  if (elements.archiveFilterOptions.dataset.signature !== signature) {
+  const rebuild = elements.archiveFilterOptions.dataset.signature !== signature;
+  if (rebuild) {
     const options = archives.map((archive) => {
       const key = normalizeTarget(archive.archive_key);
       const option = document.createElement("label");
@@ -1064,7 +1072,7 @@ function renderArchiveFilterControls() {
     "input[data-archive-filter-key]"
   )) {
     const checked = !state.excludedArchiveKeys.has(input.dataset.archiveFilterKey);
-    input.checked = checked;
+    if (rebuild || !state.pendingArchiveFilterSave) input.checked = checked;
     input.defaultChecked = checked;
   }
   renderArchiveFilterStatus();
@@ -1264,7 +1272,7 @@ function selectArchive(target) {
     return;
   }
 
-  window.clearTimeout(state.filterTimer);
+  cancelFilterUpdate();
   Object.assign(state, DEFAULT_STATE);
   state.target = normalizedTarget;
   state.sortBy = defaultSortForTarget();
@@ -1451,8 +1459,9 @@ function renderSubjectOptions() {
       : "전체 말머리";
   const subjectOptions = options.slice(0, 100).map(createSubjectOption);
 
+  const selected = state.filtersEdited ? elements.subjectSelect.value : state.subject;
   elements.subjectSelect.replaceChildren(allOption, ...subjectOptions);
-  setSubjectControlValue(state.subject);
+  setSubjectControlValue(selected);
 }
 
 function createSubjectOption(value) {
@@ -1677,7 +1686,7 @@ function applyTopicFilter(topicId) {
   if (normalized === state.topicId) {
     return;
   }
-  window.clearTimeout(state.filterTimer);
+  cancelFilterUpdate();
   state.topicId = normalized;
   state.page = 1;
   state.cursor = "";
@@ -3338,7 +3347,7 @@ function bindEvents() {
     }
   });
   window.addEventListener("popstate", () => {
-    window.clearTimeout(state.filterTimer);
+    cancelFilterUpdate();
     hydrateStateFromUrl();
     state.focusPageContentAfterLoad = false;
     state.focusArchiveTabAfterLoad = false;
@@ -3375,25 +3384,39 @@ function setFiltersExpanded(expanded) {
   elements.filterToggleState.textContent = expanded ? "접기" : "펼치기";
 }
 
-function scheduleFilterUpdate() {
+function cancelFilterUpdate() {
   window.clearTimeout(state.filterTimer);
+  state.filtersEdited = false;
+  state.pendingArchiveFilterSave = false;
+}
+
+function commitFilterControls({ readExclusions = true } = {}) {
+  const previousKey = archiveFilterKey();
+  const previousCursor = state.cursor;
+  state.filtersEdited = false;
+  readStateFromControls({ readExclusions });
+  syncAddedOrder();
+  if (archiveFilterKey() === previousKey) {
+    // Blur and whitespace-only edits preserve the current page.
+    state.cursor = previousCursor;
+    return false;
+  }
+  state.page = 1;
+  state.cursor = "";
+  state.rankJump = false;
+  state.focusPageContentAfterLoad = false;
+  syncStateToUrl();
+  return true;
+}
+
+function scheduleFilterUpdate() {
+  state.filtersEdited = true;
+  window.clearTimeout(state.filterTimer);
+  if (state.initializingFilters) return;
   state.filterTimer = window.setTimeout(() => {
-    const previousKey = archiveFilterKey();
-    const previousCursor = state.cursor;
-    readStateFromControls();
-    syncAddedOrder();
     const shouldSaveArchiveFilter = state.pendingArchiveFilterSave;
     state.pendingArchiveFilterSave = false;
-    if (archiveFilterKey() === previousKey) {
-      // input followed by blur/change (or whitespace-only edits) is one query.
-      // Normalization may clear the cursor even when no filter changed.
-      state.cursor = previousCursor;
-      return;
-    }
-    state.page = 1;
-    state.cursor = "";
-    state.focusPageContentAfterLoad = false;
-    syncStateToUrl();
+    if (!commitFilterControls()) return;
     loadArchive();
     if (shouldSaveArchiveFilter) {
       queueArchiveFilterPreferenceSave();
@@ -3402,6 +3425,7 @@ function scheduleFilterUpdate() {
 }
 
 function resetFilters() {
+  cancelFilterUpdate();
   const shouldSaveArchiveFilter = canUseArchiveFilter()
     && state.excludedArchiveKeys.size > 0;
   Object.assign(state, DEFAULT_STATE);
@@ -3848,8 +3872,8 @@ function archiveSearchError(value) {
     ? "검색어가 너무 깁니다. 한글 기준 16자 이내로 줄여 주세요." : "";
 }
 
-function readStateFromControls() {
-  state.search = String(elements.searchInput.value || "").trim();
+function readStateFromControls({ readExclusions = true } = {}) {
+  if (!searchComposing) state.search = String(elements.searchInput.value || "").trim();
   state.subject = normalizeSubject(elements.subjectSelect.value);
   state.material = elements.aiMaterial?.value || "";
   state.minUpvotes = normalizeNonNegativeNumber(elements.upvotesInput.value, 0);
@@ -3860,13 +3884,13 @@ function readStateFromControls() {
 
   const pageSize = normalizePositiveNumber(elements.pageSizeSelect.value, DEFAULT_STATE.pageSize);
   state.pageSize = VALID_PAGE_SIZES.has(pageSize) ? pageSize : DEFAULT_STATE.pageSize;
-  readArchiveFilterFromControls();
+  if (readExclusions) readArchiveFilterFromControls();
   normalizeContentState();
 }
 
 function writeStateToControls() {
   syncAddedOrder();
-  elements.searchInput.value = state.search;
+  if (!searchComposing) elements.searchInput.value = state.search;
   setSubjectControlValue(state.subject);
   elements.upvotesInput.value = String(state.minUpvotes);
   elements.commentsInput.value = String(state.minComments);

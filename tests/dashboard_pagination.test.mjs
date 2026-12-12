@@ -389,7 +389,7 @@ test("legacy navigation keeps filters, paging, tracking and fragments while writ
   assert.equal(h.window.location.href, "https://todaycommunity.chiment.kr/favorites?cursor=next%3A2%3A2");
 });
 
-function filterRequestHarness() {
+function filterRequestHarness({ waitForIdentity } = {}) {
   const timers = new Map();
   let timerId = 0;
   const requests = [];
@@ -403,6 +403,7 @@ function filterRequestHarness() {
     },
     recordRequest(url) { requests.push(url); },
     recordSave() { saves += 1; },
+    waitForIdentity,
   });
   vm.runInContext(`${appWithoutInitialization}\n
     syncStateToUrl = () => {};
@@ -414,8 +415,20 @@ function filterRequestHarness() {
     elements.commentsInput.value = state.minComments;
     elements.sortSelect.value = state.sortBy;
     elements.pageSizeSelect.value = state.pageSize;
+    if (waitForIdentity) {
+      elements.subjectSelect.options = [];
+      hydrateStateFromUrl = setFiltersExpanded = syncTopicPanelForViewport = bindEvents =
+        initializeGuestBanner = renderArchiveFilterControls = () => {};
+      applyContentKindMode = syncAddedOrder;
+      ensureFeedbackSession = async () => state.feedbackSession = await waitForIdentity;
+      loadArchiveFilterPreference = async () => {
+        state.archiveFilterLoaded = true;
+        state.excludedArchiveKeys = new Set(["game-news"]);
+      };
+    }
     globalThis.filterReview = { state, elements, buildApiUrl, handleFilterControlUpdate,
-      handleSearchCompositionStart, handleSearchCompositionEnd, syncAddedOrder, normalizeContentState };
+      handleSearchCompositionStart, handleSearchCompositionEnd, syncAddedOrder, normalizeContentState,
+      initialize, cancelFilterUpdate };
   `, runtime);
   return {
     ...runtime.filterReview, requests,
@@ -486,6 +499,61 @@ test("visibility changes invalidate in-flight counts and ignore stale successes 
     else app.pending[0].resolve(1);
     await stale;
     assert.equal(app.elements.hiddenCount.textContent, "6");
+  }
+});
+
+test("early AI selection survives identity resolution and a later in-flight render", async () => {
+  let resolve;
+  const app = filterRequestHarness({ waitForIdentity: new Promise(r => { resolve = r; }) });
+  Object.assign(app.state, { target: "ai-practice", page: 7, cursor: "prior", rankJump: true });
+  const loading = app.initialize();
+  app.elements.aiMaterial.value = "experience";
+  app.handleFilterControlUpdate({ target: app.elements.aiMaterial });
+  app.flush();
+  assert.deepEqual(app.requests, []);
+  resolve({ authentication: "guest" });
+  await loading;
+  assert.equal(app.requests.length, 1);
+  assert.match(app.requests[0], /material=experience/);
+  assert.equal(app.state.page, 1);
+  assert.equal(app.state.rankJump, false);
+  assert.equal(app.state.cursor, "");
+  app.elements.aiMaterial.value = "reference";
+  app.handleFilterControlUpdate({ target: app.elements.aiMaterial });
+  app.syncAddedOrder();
+  assert.equal(app.elements.aiMaterial.value, "reference");
+  app.flush();
+  assert.equal(app.requests.length, 2);
+  assert.match(app.requests[1], /material=reference/);
+  app.elements.aiMaterial.value = "no-issues";
+  app.handleFilterControlUpdate({ target: app.elements.aiMaterial });
+  app.cancelFilterUpdate();
+  app.syncAddedOrder();
+  app.flush();
+  assert.equal(app.elements.aiMaterial.value, "reference");
+  assert.equal(app.requests.length, 2);
+});
+
+test("startup filters keep saved exclusions and do not submit or overwrite unfinished Hangul", async () => {
+  for (const composing of [true, false]) {
+    let resolve;
+    const app = filterRequestHarness({ waitForIdentity: new Promise(r => { resolve = r; }) });
+    app.state.target = "all";
+    const loading = app.initialize();
+    app.elements.sortSelect.value = "added";
+    app.handleFilterControlUpdate({ target: app.elements.sortSelect });
+    if (composing) app.handleSearchCompositionStart();
+    app.elements.searchInput.value = composing ? "게" : "게임";
+    app.handleFilterControlUpdate({ target: app.elements.searchInput, isComposing: composing });
+    resolve({ authentication: "authenticated" });
+    await loading;
+    assert.equal(app.requests.length, 1);
+    const first = new URL(app.requests[0], "https://example.test");
+    assert.equal(first.searchParams.get("sort"), "added");
+    assert.equal(first.searchParams.get("q"), composing ? null : "게임");
+    assert.deepEqual(first.searchParams.getAll("exclude_archive"), ["game-news"]);
+    assert.equal(app.elements.searchInput.value, composing ? "게" : "게임");
+    assert.equal(app.saves, 0);
   }
 });
 
