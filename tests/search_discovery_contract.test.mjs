@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { ARCHIVE_PATHS } from "../dashboard/archive-routes.js";
 
 async function readOptionalFile(url) {
   try {
@@ -28,15 +29,15 @@ const [publicHtml, aboutHtml, privacyHtml, adsTxt, robots, sitemap, textSitemap,
 test("declares one canonical URL for each public page", () => {
   assert.match(
     publicHtml,
-    /<link rel="canonical" href="https:\/\/todaycommunity\.pages\.dev\/" \/>/u,
+    /<link rel="canonical" href="https:\/\/todaycommunity\.chiment\.kr\/" \/>/u,
   );
   assert.match(
     aboutHtml,
-    /<link rel="canonical" href="https:\/\/todaycommunity\.pages\.dev\/about" \/>/u,
+    /<link rel="canonical" href="https:\/\/todaycommunity\.chiment\.kr\/about" \/>/u,
   );
   assert.match(
     privacyHtml,
-    /<link rel="canonical" href="https:\/\/todaycommunity\.pages\.dev\/privacy" \/>/u,
+    /<link rel="canonical" href="https:\/\/todaycommunity\.chiment\.kr\/privacy" \/>/u,
   );
 });
 
@@ -51,7 +52,7 @@ test("describes the public root as the TodayCommunity website", () => {
   assert.equal(structuredData["@type"], "WebSite");
   assert.equal(structuredData.name, "오늘의 커뮤니티");
   assert.deepEqual(structuredData.alternateName, ["오늘의커뮤니티", "TodayCommunity"]);
-  assert.equal(structuredData.url, "https://todaycommunity.pages.dev/");
+  assert.equal(structuredData.url, "https://todaycommunity.chiment.kr/");
 });
 
 test("publishes AdSense ownership data without loading the ad runtime", () => {
@@ -66,13 +67,18 @@ test("publishes AdSense ownership data without loading the ad runtime", () => {
   );
 });
 
+test("preserves Search Console ownership tags for both URL prefixes", () => {
+  assert.match(publicHtml, /<meta name="google-site-verification" content="foj1_MUTde4Hu6R11MgGRzhysctQtoijoKgqm_Jv2JA" \/>/u);
+  assert.match(publicHtml, /<meta name="google-site-verification" content="eVDXIJaizDEdVuAlZb2sprrFK4S63cDZnj_c7dwf6AU" \/>/u);
+});
+
 test("allows public crawling and advertises the sitemap", () => {
   assert.match(robots, /^User-agent: \*\r?$/mu);
   assert.match(robots, /^Allow: \/\r?$/mu);
   assert.doesNotMatch(robots, /^Disallow: \/\r?$/mu);
   assert.match(
     robots,
-    /^Sitemap: https:\/\/todaycommunity\.pages\.dev\/sitemap\.xml\r?$/mu,
+    /^Sitemap: https:\/\/todaycommunity\.chiment\.kr\/sitemap\.xml\r?$/mu,
   );
 });
 
@@ -80,15 +86,18 @@ test("lists canonical public archives and information pages without private or f
   assert.doesNotMatch(aboutHtml, /dcinside-zeus-pride|제우스/);
   const locations = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/gu)].map((match) => match[1]);
   assert.deepEqual(locations, [
-    "https://todaycommunity.pages.dev/",
-    "https://todaycommunity.pages.dev/?target=dcinside-agent-stack",
-    "https://todaycommunity.pages.dev/?target=fmkorea-munich",
-    "https://todaycommunity.pages.dev/?target=game-news",
-    "https://todaycommunity.pages.dev/?target=ai-practice",
-    "https://todaycommunity.pages.dev/?target=all",
-    "https://todaycommunity.pages.dev/about",
-    "https://todaycommunity.pages.dev/privacy",
+    "https://todaycommunity.chiment.kr/",
+    "https://todaycommunity.chiment.kr/agent-stack",
+    "https://todaycommunity.chiment.kr/munich",
+    "https://todaycommunity.chiment.kr/game-news",
+    "https://todaycommunity.chiment.kr/ai-practice",
+    "https://todaycommunity.chiment.kr/all",
+    "https://todaycommunity.chiment.kr/about",
+    "https://todaycommunity.chiment.kr/privacy",
   ]);
+  for (const path of Object.values(ARCHIVE_PATHS).filter(path => path !== "/favorites")) {
+    assert.ok(aboutHtml.includes(`href="${path}"`));
+  }
   for (const location of locations) {
     assert.doesNotMatch(location, /[&]|favorites|\/admin|\/owner|\/api|cursor=|search=/u);
   }
@@ -109,7 +118,16 @@ test("exports search discovery files through the public mirror", () => {
     assert.equal([...syncScript.matchAll(/"dashboard\/sitemap\.txt"/gu)].length, 2);
     assert.match(syncScript, /"dashboard\/favicon\.ico"/u);
     assert.match(syncScript, /"dashboard\/404\.html"/u);
+    assert.equal([...syncScript.matchAll(/"dashboard\/archive-routes\.js"/gu)].length, 2);
   }
+});
+
+test("routes only public documents, the API, and XML sitemap through Pages Functions", async () => {
+  const { include, exclude } = JSON.parse(await readFile(new URL("../dashboard/_routes.json", import.meta.url), "utf8"));
+  const archivePaths = Object.values(ARCHIVE_PATHS);
+  const trailingSlashPaths = archivePaths.filter(path => path !== "/").map(path => `${path}/`);
+  assert.deepEqual(include.slice().sort(), [...archivePaths, ...trailingSlashPaths, "/about", "/about/", "/privacy", "/privacy/", "/api/*", "/sitemap.xml"].sort());
+  assert.deepEqual(exclude, []);
 });
 
 test("default favicon is an ICO containing the approved PNG, not an HTML fallback", async () => {
@@ -130,7 +148,7 @@ test("sitemap diagnostics preserve asset body, cache headers, and conditional re
   const routes = JSON.parse(await readFile(new URL("../dashboard/_routes.json", import.meta.url), "utf8"));
   assert.ok(routes.include.includes("/sitemap.xml"));
   for (const [method, status, body] of [["GET", 200, sitemap], ["HEAD", 200, null], ["GET", 304, null]]) {
-    const request = new Request("https://todaycommunity.pages.dev/sitemap.xml", {
+    const request = new Request("https://todaycommunity.chiment.kr/sitemap.xml", {
       method,
       headers: status === 304 ? { "If-None-Match": '"sitemap-version"' } : {},
     });

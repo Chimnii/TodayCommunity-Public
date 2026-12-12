@@ -1,19 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { publicPageState } from "../functions/_public-page.js";
+import { dashboardAppSource as appWithoutInitialization } from "./dashboard_app_source.mjs";
 
 const appUrl = new URL("../dashboard/app.js", import.meta.url);
-const appSource = await readFile(appUrl, "utf8");
-const appWithoutInitialization = appSource.replace(/\binitialize\(\);\s*$/, "");
-const publicPageSource = await readFile(new URL("../functions/_public-page.js", import.meta.url), "utf8");
-const { publicPageState } = await import(`data:text/javascript;base64,${Buffer.from(publicPageSource).toString("base64")}`);
-
-assert.notEqual(
-  appWithoutInitialization,
-  appSource,
-  "The dashboard test harness must remove the final initialize() call"
-);
 
 const context = {
   document: {
@@ -147,6 +138,17 @@ test("fresh matching public bootstrap renders once without an empty loading stat
   assert.equal(h.calls.length, 1, "subsequent explicit reloads must use the normal API cache");
 });
 
+test("an invalid document target stays unavailable instead of loading the default API archive", async () => {
+  for (const target of ["", " game-news ", "dcinside-zeus-pride"]) {
+    const h = archiveRequestHarness();
+    h.state.target = target;
+    await h.loadArchive();
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.state.dataSource, "unavailable");
+    assert.equal(h.state.target, target);
+  }
+});
+
 test("AI hydration reuses only first-publication bootstrap and selects the same default after tab/reset actions", async () => {
   const apiUrl = "/api/archive?target=ai-practice&page=1&page_size=30&min_upvotes=0&min_comments=0&sort=first_published_at&view=list";
   for (const old of [false, true]) {
@@ -276,7 +278,7 @@ test("filters, later pages and authenticated all exclusions cannot reuse the pub
   assert.match(h.urls[0], /exclude_archive=game-news/);
 });
 
-function metadataHarness(href = "https://todaycommunity.pages.dev/") {
+function metadataHarness(href = "https://todaycommunity.chiment.kr/") {
   const nodes = new Map();
   const document = { body: { dataset: {} }, querySelector(selector) {
     if (!nodes.has(selector)) nodes.set(selector, { setAttribute(key, value) { this[key] = value; } });
@@ -288,7 +290,7 @@ function metadataHarness(href = "https://todaycommunity.pages.dev/") {
   } };
   const runtime = vm.createContext({ document, window, URL });
   vm.runInContext(`${appWithoutInitialization}
-    globalThis.metadataReview = { state, hydrateStateFromUrl, syncStateToUrl, normalizeContentState, updatePageMetadata, headings: ARCHIVE_HEADINGS };
+    globalThis.metadataReview = { state, hydrateStateFromUrl, syncStateToUrl, normalizeContentState, updatePageMetadata, buildArchiveHref, headings: ARCHIVE_HEADINGS };
   `, runtime);
   return { ...runtime.metadataReview, document, window,
     content: selector => nodes.get(selector)?.content,
@@ -299,18 +301,20 @@ test("public tab navigation and back navigation keep canonical, title and sharin
   const h = metadataHarness();
   h.hydrateStateFromUrl();
   assert.equal(h.document.title, "특갤 인기글 모음 | 오늘의 커뮤니티");
-  assert.equal(h.canonical(), "https://todaycommunity.pages.dev/");
-  for (const target of [
-    "dcinside-singularity", "dcinside-agent-stack",
-    "fmkorea-munich", "game-news", "ai-practice", "all",
+  assert.equal(h.canonical(), "https://todaycommunity.chiment.kr/");
+  for (const [target, path] of [
+    ["dcinside-singularity", "/"], ["dcinside-agent-stack", "/agent-stack"],
+    ["fmkorea-munich", "/munich"], ["game-news", "/game-news"],
+    ["ai-practice", "/ai-practice"], ["all", "/all"],
   ]) {
     h.state.target = target;
     h.normalizeContentState();
     h.syncStateToUrl({ replace: false });
     assert.equal(h.document.title, `${h.headings[target]} | 오늘의 커뮤니티`);
     const serverPage = publicPageState(new Request(h.window.location.href));
-    assert.equal(h.canonical(), target === "dcinside-singularity"
-      ? "https://todaycommunity.pages.dev/" : `https://todaycommunity.pages.dev/?target=${target}`);
+    assert.equal(h.buildArchiveHref(target), path);
+    assert.equal(h.window.location.href, `https://todaycommunity.chiment.kr${path}`);
+    assert.equal(h.canonical(), h.window.location.href);
     assert.equal(h.document.title, serverPage.title);
     assert.equal(h.headings[target], serverPage.heading);
     assert.equal(h.content('meta[name="description"]'), serverPage.description);
@@ -319,7 +323,7 @@ test("public tab navigation and back navigation keep canonical, title and sharin
     assert.equal(h.content('meta[name="twitter:description"]'), h.content('meta[name="description"]'));
     assert.equal(h.content('meta[name="robots"]'), "index,follow");
   }
-  h.window.location.href = "https://todaycommunity.pages.dev/?target=dcinside-agent-stack";
+  h.window.location.href = "https://todaycommunity.chiment.kr/agent-stack";
   h.hydrateStateFromUrl();
   assert.equal(h.document.title, "AI 활용갤(에활갤) 인기글 모음 | 오늘의 커뮤니티");
   assert.equal(h.canonical(), h.window.location.href);
@@ -327,17 +331,17 @@ test("public tab navigation and back navigation keep canonical, title and sharin
 
 test("private, search, cursor and malformed query views remain noindex until navigation clears the variant", () => {
   for (const query of ["q=AI", "page=2", "cursor=next", "page_size=50", "target=all&sort=comments", "target=all&target=all", "unknown=1"]) {
-    const h = metadataHarness(`https://todaycommunity.pages.dev/?${query}`);
+    const h = metadataHarness(`https://todaycommunity.chiment.kr/?${query}`);
     h.hydrateStateFromUrl();
     assert.equal(h.content('meta[name="robots"]'), "noindex,follow", query);
   }
-  for (const target of ["favorites", "missing-archive"]) {
-    const h = metadataHarness(`https://todaycommunity.pages.dev/?target=${target}`);
+  for (const [url, canonicalPath] of [["/favorites", "/favorites"], ["/?target=missing-archive", "/"], ["/?target=", "/"]]) {
+    const h = metadataHarness(`https://todaycommunity.chiment.kr${url}`);
     h.hydrateStateFromUrl();
     assert.equal(h.content('meta[name="robots"]'), "noindex,nofollow");
-    assert.equal(h.canonical(), "https://todaycommunity.pages.dev/");
+    assert.equal(h.canonical(), `https://todaycommunity.chiment.kr${canonicalPath}`);
   }
-  const h = metadataHarness("https://todaycommunity.pages.dev/?target=game-news&q=AI");
+  const h = metadataHarness("https://todaycommunity.chiment.kr/game-news?q=AI");
   h.hydrateStateFromUrl();
   h.state.search = "";
   h.syncStateToUrl();
@@ -353,10 +357,12 @@ test("private, search, cursor and malformed query views remain noindex until nav
 
 test("referral and preview metadata retain the same indexing policy as the server", () => {
   for (const href of [
-    "https://todaycommunity.pages.dev/?utm_source=chatgpt.com",
-    "https://todaycommunity.pages.dev/?target=game-news&utm_source=bing&msclkid=abc",
-    "https://todaycommunity.pages.dev/?utm_source=chatgpt.com&q=AI",
-    "https://preview.todaycommunity.pages.dev/?target=game-news",
+    "https://todaycommunity.chiment.kr/?utm_source=chatgpt.com",
+    "https://todaycommunity.chiment.kr/game-news?utm_source=bing&msclkid=abc",
+    "https://todaycommunity.chiment.kr/?utm_source=chatgpt.com&q=AI",
+    "https://preview.todaycommunity.pages.dev/game-news",
+    "http://localhost:8788/ai-practice",
+    "https://todaycommunity.chiment.kr/?target=game-news",
   ]) {
     const h = metadataHarness(href);
     h.hydrateStateFromUrl();
@@ -365,6 +371,22 @@ test("referral and preview metadata retain the same indexing policy as the serve
     assert.equal(h.document.title, serverPage.title);
     assert.equal(h.canonical(), serverPage.canonical);
   }
+});
+
+test("legacy navigation keeps filters, paging, tracking and fragments while writing a clean path", () => {
+  const query = "q=AI&subject=tools&min_upvotes=5&min_comments=3&sort=upvotes&page_size=50&page=2&cursor=older&topic=7&archives=game-news&utm_source=bing";
+  const h = metadataHarness(`https://todaycommunity.chiment.kr/?target=dcinside-agent-stack&${query}#archive-board`);
+  h.hydrateStateFromUrl();
+  assert.equal(h.state.target, "dcinside-agent-stack");
+  h.syncStateToUrl();
+  assert.equal(h.window.location.href, `https://todaycommunity.chiment.kr/agent-stack?${query}#archive-board`);
+
+  h.window.location.href = "https://todaycommunity.chiment.kr/favorites?target=all&target=unknown&cursor=next%3A2%3A2";
+  h.hydrateStateFromUrl();
+  assert.equal(h.state.target, "favorites");
+  assert.equal(h.buildArchiveHref(h.state.target), "/favorites");
+  h.syncStateToUrl();
+  assert.equal(h.window.location.href, "https://todaycommunity.chiment.kr/favorites?cursor=next%3A2%3A2");
 });
 
 function filterRequestHarness() {

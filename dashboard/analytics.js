@@ -65,7 +65,7 @@
     const guest = session?.authentication === "guest" && session.actor === null
       && session.capabilities?.rate === false && session.capabilities?.manage_auth === false;
     if (started || excluded || !guest || navigator.webdriver
-      || window.location.origin !== "https://todaycommunity.pages.dev"
+      || window.location.origin !== "https://todaycommunity.chiment.kr"
       || loader?.dataset.track === "false") return;
     // Recheck in case another tab opted out while the session request was pending.
     try {

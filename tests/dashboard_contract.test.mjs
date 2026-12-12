@@ -51,12 +51,12 @@ test("ships the compact archive surface and hidden collection dialog", () => {
 test("ships six accessible archive tabs and replaces them from the API catalog", () => {
   assert.match(html, /id="archive-tabs"[^>]*role="tablist"/);
   assert.match(html, /role="tab"[\s\S]*href="\/"/);
-  assert.match(html, /href="\/?\?target=dcinside-agent-stack"/);
+  assert.match(html, /href="\/agent-stack"/);
   assert.doesNotMatch(html, /dcinside-zeus-pride|제우스/);
-  assert.match(html, /href="\/?\?target=fmkorea-munich"/);
-  assert.match(html, /href="\/?\?target=game-news"/);
-  assert.match(html, /href="\/?\?target=ai-practice"/);
-  assert.match(html, /href="\/?\?target=all"/);
+  assert.match(html, /href="\/munich"/);
+  assert.match(html, /href="\/game-news"/);
+  assert.match(html, /href="\/ai-practice"/);
+  assert.match(html, /href="\/all"/);
   assert.match(html, />특이점이 온다 갤<\/a>/);
   assert.match(html, />AI 활용 갤<\/a>/);
   assert.match(html, />Bayern Munich<\/a>/);
@@ -296,7 +296,9 @@ test("ships reversible hiding and a versioned preference document editor", () =>
 test("switches archive targets and pages with history-aware URLs", () => {
   assert.match(app, /target:\s*DEFAULT_TARGET/);
   assert.match(app, /target: state\.target/);
-  assert.match(app, /params\.get\("target"\)/);
+  assert.match(app, /state\.target = archiveTargetFromUrl\(url\)/);
+  assert.match(app, /url\.pathname = buildArchiveHref\(state\.target\)/);
+  assert.match(app, /url\.searchParams\.delete\("target"\)/);
   assert.match(app, /Object\.assign\(state, DEFAULT_STATE\)[\s\S]*state\.target = normalizedTarget/);
   assert.match(app, /syncStateToUrl\(\{ replace: false \}\)/);
   assert.match(

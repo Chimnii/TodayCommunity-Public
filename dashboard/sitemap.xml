@@ -1,27 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://todaycommunity.pages.dev/</loc>
+    <loc>https://todaycommunity.chiment.kr/</loc>
   </url>
   <url>
-    <loc>https://todaycommunity.pages.dev/?target=dcinside-agent-stack</loc>
+    <loc>https://todaycommunity.chiment.kr/agent-stack</loc>
   </url>
   <url>
-    <loc>https://todaycommunity.pages.dev/?target=fmkorea-munich</loc>
+    <loc>https://todaycommunity.chiment.kr/munich</loc>
   </url>
   <url>
-    <loc>https://todaycommunity.pages.dev/?target=game-news</loc>
+    <loc>https://todaycommunity.chiment.kr/game-news</loc>
   </url>
   <url>
-    <loc>https://todaycommunity.pages.dev/?target=ai-practice</loc>
+    <loc>https://todaycommunity.chiment.kr/ai-practice</loc>
   </url>
   <url>
-    <loc>https://todaycommunity.pages.dev/?target=all</loc>
+    <loc>https://todaycommunity.chiment.kr/all</loc>
   </url>
   <url>
-    <loc>https://todaycommunity.pages.dev/about</loc>
+    <loc>https://todaycommunity.chiment.kr/about</loc>
   </url>
   <url>
-    <loc>https://todaycommunity.pages.dev/privacy</loc>
+    <loc>https://todaycommunity.chiment.kr/privacy</loc>
   </url>
 </urlset>

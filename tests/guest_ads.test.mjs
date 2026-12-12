@@ -3,11 +3,10 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
-const source = (await readFile(new URL("../dashboard/app.js", import.meta.url), "utf8"))
-  .replace(/\binitialize\(\);\s*$/, "");
+import { dashboardAppSource as source } from "./dashboard_app_source.mjs";
 const guest = { authentication: "guest", actor: null, capabilities: { rate: false, manage_auth: false } };
 
-function harness(fetchImpl, { origin = "https://todaycommunity.pages.dev", width = 390 } = {}) {
+function harness(fetchImpl, { origin = "https://todaycommunity.chiment.kr", width = 390, enabled = false } = {}) {
   const scripts = [];
   const calls = [];
   const slot = { hidden: true, dataset: {} };
@@ -38,7 +37,8 @@ function harness(fetchImpl, { origin = "https://todaycommunity.pages.dev", width
       matchMedia: query => ({ matches: width >= Number(query.match(/min-width: (\d+)px/)[1]) }), aclib },
     aclib, fetch: fetchImpl, console,
   });
-  vm.runInContext(`${source}
+  const app = enabled ? source.replace("const GUEST_AD_ENABLED = false;", "const GUEST_AD_ENABLED = true;") : source;
+  vm.runInContext(`${app}
     hydrateStateFromUrl = normalizeContentState = applyContentKindMode = writeStateToControls =
       setFiltersExpanded = syncTopicPanelForViewport = bindEvents = loadArchiveFilterPreference =
       loadArchive = () => {};
@@ -50,13 +50,26 @@ function harness(fetchImpl, { origin = "https://todaycommunity.pages.dev", width
 
 const response = payload => async () => ({ ok: true, json: async () => payload });
 
-test("only a successful explicit guest session loads one banner in the calling script's parent", async () => {
+test("the shipped app keeps Adcash disabled for verified guests on the new production domain", async () => {
+  for (const width of [390, 1280]) {
+    const h = harness(response(guest), { width });
+    await h.initialize();
+    assert.equal(h.state.feedbackSession.authentication, "guest");
+    h.initializeGuestBanner(h.state.feedbackSession);
+    assert.equal(h.scripts.length, 0);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.mount.children.length, 0);
+    assert.equal(h.slot.hidden, true);
+  }
+});
+
+test("when enabled, only a successful explicit guest session loads one banner in the calling script's parent", async () => {
   let resolveSession;
   let requests = 0;
   const h = harness(async () => {
     requests++;
     return new Promise(resolve => { resolveSession = resolve; });
-  });
+  }, { enabled: true });
   const loading = h.initialize();
   assert.equal(h.scripts.length, 0);
   assert.equal(h.slot.hidden, true);
@@ -82,7 +95,7 @@ test("authenticated, admin, unknown and malformed sessions never load advertisin
     { ...guest, authentication: "unknown" }, null, {}, { authentication: "guest" },
     { ...guest, actor: "owner" }, { ...guest, capabilities: { rate: true } },
   ]) {
-    const h = harness(response(session));
+    const h = harness(response(session), { enabled: true });
     await h.initialize();
     assert.equal(h.scripts.length, 0, JSON.stringify(session));
     assert.equal(h.slot.hidden, true);
@@ -95,7 +108,7 @@ test("network, HTTP and JSON failures retain the UI guest fallback without loadi
     async () => ({ ok: false, status: 503, json: async () => ({}) }),
     async () => ({ ok: true, json: async () => { throw new Error("invalid JSON"); } }),
   ]) {
-    const h = harness(fetchImpl);
+    const h = harness(fetchImpl, { enabled: true });
     await h.initialize();
     assert.equal(h.scripts.length, 0);
     assert.equal(h.slot.hidden, true);
@@ -106,9 +119,10 @@ test("unregistered origins and viewports narrower than the banner never request 
   for (const options of [
     { origin: "http://127.0.0.1:4173" },
     { origin: "https://preview.todaycommunity.pages.dev" },
+    { origin: "https://todaycommunity.pages.dev" },
     { width: 319 },
   ]) {
-    const h = harness(response(guest), options);
+    const h = harness(response(guest), { ...options, enabled: true });
     await h.initialize();
     assert.equal(h.scripts.length, 0);
     assert.equal(h.slot.hidden, true);
@@ -120,7 +134,7 @@ test("desktop and mobile select one matching zone and resizing never creates a s
     [320, "12327306", "mobile"], [390, "12327306", "mobile"], [819, "12327306", "mobile"],
     [820, "12331002", "leaderboard"], [1280, "12331002", "leaderboard"],
   ]) {
-    const h = harness(response(guest), { width });
+    const h = harness(response(guest), { width, enabled: true });
     await h.initialize();
     h.scripts[0].onload();
     assert.equal(h.calls.length, 1);
@@ -135,7 +149,7 @@ test("desktop and mobile select one matching zone and resizing never creates a s
 });
 
 test("a delayed wide banner is not initialized after the viewport becomes too narrow", async () => {
-  const h = harness(response(guest), { width: 1280 });
+  const h = harness(response(guest), { width: 1280, enabled: true });
   await h.initialize();
   h.resize(390);
   h.scripts[0].onload();
@@ -148,7 +162,7 @@ test("a delayed wide banner is not initialized after the viewport becomes too na
 });
 
 test("a delayed library cannot mount a banner after the verified session changes", async () => {
-  const h = harness(response(guest));
+  const h = harness(response(guest), { enabled: true });
   await h.initialize();
   h.state.feedbackSession = { authentication: "admin" };
   h.scripts[0].onload();
@@ -158,7 +172,7 @@ test("a delayed library cannot mount a banner after the verified session changes
 
 test("blocked, unavailable and throwing ad libraries leave the archive usable without retries", async () => {
   for (const failure of ["network", "missing", "throws"]) {
-    const h = harness(response(guest));
+    const h = harness(response(guest), { enabled: true });
     await h.initialize();
     if (failure === "network") h.scripts[0].onerror();
     else {

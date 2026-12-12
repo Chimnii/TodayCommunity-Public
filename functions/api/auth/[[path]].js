@@ -422,8 +422,10 @@ async function createLink(request, env) {
   if (inserted.length !== 1) {
     throw new Error("Secret link insertion failed");
   }
-  const secretUrl = new URL("/owner/", request.url);
-  secretUrl.searchParams.set("next", "/?target=all");
+  const requestUrl = new URL(request.url);
+  const secretUrl = new URL("/owner/", requestUrl.hostname === "todaycommunity.pages.dev"
+    ? "https://todaycommunity.chiment.kr" : requestUrl);
+  secretUrl.searchParams.set("next", "/all");
   secretUrl.hash = `token=${rawToken}`;
   return jsonResponse(
     {

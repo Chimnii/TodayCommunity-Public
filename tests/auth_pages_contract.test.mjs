@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 const [
   publicHtml,
@@ -79,10 +80,10 @@ test("exchanges secret-link fragments without exposing admin management", () => 
   assert.match(ownerApp, /window\.location\.search/u);
   assert.match(ownerApp, /window\.history\.replaceState\(null, "", "\/owner\/"\)/u);
   assert.match(ownerApp, /\/api\/auth\/secret\/exchange/u);
-  assert.match(ownerApp, /const DEFAULT_DESTINATION = "\/\?target=all"/u);
+  assert.match(ownerApp, /const DEFAULT_DESTINATION = "\/all"/u);
   assert.match(ownerApp, /destination\.origin !== window\.location\.origin/u);
-  assert.match(ownerApp, /destination\.pathname !== "\/"/u);
-  assert.match(ownerApp, /destination\.searchParams\.get\("target"\) !== "all"/u);
+  assert.match(ownerApp, /destination\.pathname !== DEFAULT_DESTINATION/u);
+  assert.match(ownerApp, /destination\.search \|\| destination\.hash/u);
   assert.match(ownerApp, /window\.location\.replace\(destination\)/u);
   assert.ok(
     ownerApp.indexOf("window.history.replaceState") < ownerApp.indexOf("fetch("),
@@ -92,6 +93,56 @@ test("exchanges secret-link fragments without exposing admin management", () => 
   assert.doesNotMatch(ownerApp, /localStorage|sessionStorage/u);
 });
 
+async function openSecretLink(href) {
+  const url = new URL(href);
+  const events = [];
+  const status = { dataset: {} };
+  await runInNewContext(ownerApp.replace(/void exchangeToken\(\);\s*$/, "exchangeToken();"), {
+    URL,
+    URLSearchParams,
+    document: { querySelector: () => status },
+    window: {
+      location: {
+        hostname: url.hostname, origin: url.origin, search: url.search, hash: url.hash,
+        replace: destination => events.push({ action: "navigate", destination }),
+      },
+      history: { replaceState: (_state, _title, path) => events.push({ action: "clear", path }) },
+    },
+    async fetch(path, options) {
+      events.push({ action: "exchange", path, token: JSON.parse(options.body).token });
+      return { ok: true, json: async () => ({ state: "authenticated" }) };
+    },
+  });
+  return { events, status };
+}
+
+test("an old secret link navigates with the token in the fragment before exchanging on the new host", async () => {
+  const token = "A".repeat(43);
+  const source = `https://todaycommunity.pages.dev/owner/?next=/?target=all#token=${token}`;
+  const destination = `https://todaycommunity.chiment.kr/owner/?next=%2Fall#token=${token}`;
+  assert.deepEqual((await openSecretLink(source)).events, [{ action: "navigate", destination }]);
+  assert.deepEqual((await openSecretLink(destination)).events, [
+    { action: "clear", path: "/owner/" },
+    { action: "exchange", path: "/api/auth/secret/exchange", token },
+    { action: "navigate", destination: "/all" },
+  ]);
+});
+
+test("preview and local links exchange on their current host and invalid tokens stay on the owner page", async () => {
+  const token = "B".repeat(43);
+  for (const origin of ["https://preview.todaycommunity.pages.dev", "http://localhost:8788", "http://127.0.0.1:8788"]) {
+    const { events } = await openSecretLink(`${origin}/owner/?next=https://example.com#token=${token}`);
+    assert.deepEqual(events, [
+      { action: "clear", path: "/owner/" },
+      { action: "exchange", path: "/api/auth/secret/exchange", token },
+      { action: "navigate", destination: "/all" },
+    ]);
+  }
+  const invalid = await openSecretLink("https://todaycommunity.pages.dev/owner/?next=/all#token=invalid");
+  assert.deepEqual(invalid.events, [{ action: "clear", path: "/owner/" }]);
+  assert.equal(invalid.status.dataset.kind, "error");
+});
+
 test("uses signed HttpOnly sessions and stores only hashed link credentials", () => {
   assert.match(authLibrary, /__Host-tc_authenticated/u);
   assert.match(authLibrary, /__Host-tc_admin/u);
@@ -99,7 +150,7 @@ test("uses signed HttpOnly sessions and stores only hashed link credentials", ()
   assert.match(authLibrary, /PBKDF2/u);
   assert.match(authLibrary, /HMAC/u);
   assert.match(authRoute, /hashSecretLinkToken\(rawToken\)/u);
-  assert.match(authRoute, /secretUrl\.searchParams\.set\("next", "\/\?target=all"\)/u);
+  assert.match(authRoute, /secretUrl\.searchParams\.set\("next", "\/all"\)/u);
   assert.match(authRoute, /secretUrl\.hash = `token=/u);
   assert.doesNotMatch(migration, /raw_token|password/u);
   assert.match(migration, /token_hash TEXT NOT NULL UNIQUE/u);

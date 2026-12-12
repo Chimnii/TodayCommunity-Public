@@ -1,5 +1,6 @@
-const DEFAULT_TARGET = "dcinside-singularity";
-const TRACKING_QUERY_KEYS = new Set(["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "gclid", "fbclid", "msclkid"]);
+import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archiveTargetFromUrl } from "./archive-routes.js";
+
+const ORIGIN = "https://todaycommunity.chiment.kr";
 const ALL_TARGET = "all";
 const FAVORITES_TARGET = "favorites";
 const AI_PRACTICE_TARGET = "ai-practice";
@@ -462,6 +463,15 @@ async function loadArchive() {
   runsController?.abort();
   if (state.activeRequest) {
     state.activeRequest.abort();
+  }
+
+  // Keep the document's 404 when the API would default or trim an invalid target.
+  if (!Object.hasOwn(ARCHIVE_PATHS, state.target)) {
+    state.activeRequest = null;
+    state.archive = { posts: [], error: "요청한 아카이브를 찾을 수 없습니다." };
+    state.dataSource = "unavailable";
+    render();
+    return;
   }
 
   const queryError = archiveSearchError(state.search);
@@ -1082,10 +1092,7 @@ function keepSelectedArchiveTabVisible() {
 }
 
 function buildArchiveHref(target) {
-  const url = new URL(window.location.href);
-  url.search = "";
-  if (target !== DEFAULT_TARGET) url.searchParams.set("target", target);
-  return `${url.pathname}${url.search}${url.hash}`;
+  return Object.hasOwn(ARCHIVE_PATHS, target) ? ARCHIVE_PATHS[target] : "/";
 }
 
 function handleArchiveTabKeydown(event) {
@@ -1967,6 +1974,7 @@ async function ensureFeedbackSession() {
   return state.feedbackSessionPromise;
 }
 
+const GUEST_AD_ENABLED = false;
 let guestBannerAttempted = false;
 
 function initializeGuestBanner(session) {
@@ -1974,8 +1982,8 @@ function initializeGuestBanner(session) {
   const isVerifiedGuest = () => session === state.feedbackSession
     && session?.authentication === "guest" && session.actor === null
     && session.capabilities?.rate === false && session.capabilities?.manage_auth === false;
-  if (guestBannerAttempted || !isVerifiedGuest()
-    || window.location.origin !== "https://todaycommunity.pages.dev"
+  if (!GUEST_AD_ENABLED || guestBannerAttempted || !isVerifiedGuest()
+    || window.location.origin !== ORIGIN
     || !window.matchMedia("(min-width: 320px)").matches) {
     return;
   }
@@ -3702,37 +3710,32 @@ function updatePageMetadata() {
   const selection = archive ? ARCHIVE_SELECTIONS[state.target] : null;
   const description = selection ? `${descriptionLead} ${selection.description}` : descriptionLead;
   const shareTitle = title;
-  const canonical = new URL("https://todaycommunity.pages.dev/");
-  if (archive && state.target !== DEFAULT_TARGET) canonical.searchParams.set("target", state.target);
+  const canonical = `${ORIGIN}${buildArchiveHref(state.target)}`;
   const currentUrl = new URL(window.location.href);
-  const params = currentUrl.searchParams;
-  const publicQuery = [...params.keys()].every(key => key === "target" || TRACKING_QUERY_KEYS.has(key))
-    && params.getAll("target").length <= 1
-    && (!params.has("target") || params.get("target") === state.target);
+  const publicQuery = [...currentUrl.searchParams.keys()].every(key => TRACKING_QUERY_KEYS.has(key));
   const privateView = document.body?.dataset?.privateRequest === "true"
     || ["authenticated", "admin"].includes(state.feedbackSession?.authentication);
   const robots = !archive ? "noindex,nofollow"
-    : !publicQuery || privateView || currentUrl.origin !== canonical.origin ? "noindex,follow" : "index,follow";
+    : !publicQuery || privateView || currentUrl.origin !== ORIGIN ? "noindex,follow" : "index,follow";
   document.title = title;
-  document.querySelector('link[rel="canonical"]')?.setAttribute("href", canonical.href);
+  document.querySelector('link[rel="canonical"]')?.setAttribute("href", canonical);
   for (const [selector, value] of [
     ['meta[name="description"]', description],
     ['meta[name="robots"]', robots],
     ['meta[property="og:title"]', shareTitle],
     ['meta[property="og:description"]', description],
-    ['meta[property="og:url"]', canonical.href],
+    ['meta[property="og:url"]', canonical],
     ['meta[name="twitter:title"]', shareTitle],
     ['meta[name="twitter:description"]', description],
   ]) document.querySelector(selector)?.setAttribute("content", value);
 }
 
 function hydrateStateFromUrl() {
-  const params = new URL(window.location.href).searchParams;
+  const url = new URL(window.location.href);
+  const params = url.searchParams;
   const pageSize = normalizePositiveNumber(params.get("page_size"), DEFAULT_STATE.pageSize);
   const minUpvotes = params.get("min_upvotes");
-  const target = normalizeTarget(params.get("target"));
-
-  state.target = target || DEFAULT_TARGET;
+  state.target = archiveTargetFromUrl(url);
   const sortBy = params.get("sort") || defaultSortForTarget();
   state.search = String(params.get("q") || "").trim();
   state.subject = normalizeSubject(params.get("subject"));
@@ -3753,8 +3756,11 @@ function hydrateStateFromUrl() {
 
 function syncStateToUrl({ replace = true } = {}) {
   const url = new URL(window.location.href);
+  if (Object.hasOwn(ARCHIVE_PATHS, state.target)) {
+    url.pathname = buildArchiveHref(state.target);
+    url.searchParams.delete("target");
+  }
   const values = {
-    target: state.target,
     q: state.search || null,
     subject: state.subject || null,
     topic: state.topicId || null,

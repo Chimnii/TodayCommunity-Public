@@ -6,7 +6,7 @@ import vm from "node:vm";
 const source = await readFile(new URL("../dashboard/analytics.js", import.meta.url), "utf8");
 const guest = { authentication: "guest", actor: null, capabilities: { rate: false, manage_auth: false } };
 
-function browser({ saved = null, hash = "", origin = "https://todaycommunity.pages.dev",
+function browser({ saved = null, hash = "", origin = "https://todaycommunity.chiment.kr",
   webdriver = false, storageFails = false, standalone = false, track = true,
   sessionResponse = guest } = {}) {
   const scripts = [];
@@ -75,6 +75,7 @@ test("first-visit fragment, saved opt-out, preview, automation and blocked stora
   for (const options of [
     { hash: "#analytics=off" }, { saved: "1" },
     { origin: "http://localhost:4173" }, { origin: "https://preview.todaycommunity.pages.dev" },
+    { origin: "https://todaycommunity.pages.dev" },
     { webdriver: true }, { storageFails: true },
   ]) {
     const b = browser(options);

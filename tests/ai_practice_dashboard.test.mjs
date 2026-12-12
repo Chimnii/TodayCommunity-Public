@@ -3,8 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
-const source = (await readFile(new URL("../dashboard/app.js", import.meta.url), "utf8"))
-  .replace(/\binitialize\(\);\s*$/, "");
+import { dashboardAppSource as source } from "./dashboard_app_source.mjs";
 
 function harness(fetchImpl = async () => { throw new Error("Unexpected request"); }) {
   const nodes = new Map();
@@ -43,7 +42,7 @@ function harness(fetchImpl = async () => { throw new Error("Unexpected request")
       return nodes.get(selector);
     },
   };
-  const window = { location: { href: "https://todaycommunity.pages.dev/?target=ai-practice" },
+  const window = { location: { href: "https://todaycommunity.chiment.kr/ai-practice" },
     clearTimeout() {}, setTimeout: () => 1 };
   window.history = { replaceState(_state, _title, url) { window.location.href = String(url); } };
   const context = vm.createContext({ document, window, URL, URLSearchParams, AbortController, fetch: fetchImpl, console });
@@ -230,7 +229,7 @@ test("AI summaries survive mixed and favorites rendering while community comment
 
 test("URL restoration keeps the AI target, query, subject and sequential page state", () => {
   const h = harness();
-  h.window.location.href = "https://todaycommunity.pages.dev/?target=ai-practice&q=weekly&subject="
+  h.window.location.href = "https://todaycommunity.chiment.kr/ai-practice?q=weekly&subject="
     + encodeURIComponent("생활 비서") + "&page=2&cursor=next";
   h.hydrateStateFromUrl();
   assert.equal(h.state.target, "ai-practice");
@@ -244,11 +243,11 @@ test("URL restoration keeps the AI target, query, subject and sequential page st
 
 test("AI default API and history use first-publication sorting without changing displayed source dates", () => {
   const h = harness();
-  h.window.location.href = "https://todaycommunity.pages.dev/?target=ai-practice&page=6&cursor=ai-next";
+  h.window.location.href = "https://todaycommunity.chiment.kr/ai-practice?page=6&cursor=ai-next";
   h.hydrateStateFromUrl();
   assert.equal(h.state.sortBy, "first_published_at");
   assert.equal(h.state.cursor, "ai-next", "AI unfiltered continuation survives URL normalization");
-  const api = new URL(h.buildApiUrl(), "https://todaycommunity.pages.dev");
+  const api = new URL(h.buildApiUrl(), "https://todaycommunity.chiment.kr");
   assert.equal(api.searchParams.get("sort"), "first_published_at");
   assert.equal(api.searchParams.get("cursor"), "ai-next");
   h.syncStateToUrl();

@@ -1,7 +1,8 @@
-const ORIGIN = "https://todaycommunity.pages.dev";
-const DEFAULT_TARGET = "dcinside-singularity";
-// These parameters identify referrals without changing the public document.
-const TRACKING_QUERY_KEYS = new Set(["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "gclid", "fbclid", "msclkid"]);
+import { ARCHIVE_PATHS, TRACKING_QUERY_KEYS, archiveTargetFromUrl } from "../dashboard/archive-routes.js";
+
+const ORIGIN = "https://todaycommunity.chiment.kr";
+const LEGACY_HOST = "todaycommunity.pages.dev";
+const INFORMATION_PATHS = new Set(["/about", "/privacy"]);
 const PUBLIC_ARCHIVES = Object.freeze({
   "dcinside-singularity": ["특이점이 온다", "디시인사이드 특이점이 온다 갤러리 (특갤) 실시간 인기글 모음.", "community"],
   "dcinside-agent-stack": ["AI 활용", "디시인사이드 AI 활용 갤러리 (에활갤) 실시간 인기글 모음.", "community"],
@@ -80,13 +81,12 @@ function safeUrl(value) {
 
 export function publicPageState(request) {
   const url = new URL(request.url);
-  const rawTarget = url.searchParams.get("target");
-  const target = rawTarget === null ? DEFAULT_TARGET : rawTarget;
+  const target = archiveTargetFromUrl(url);
   const known = Object.hasOwn(PUBLIC_ARCHIVES, target);
   const favorites = target === "favorites";
   const privateRequest = AUTH_COOKIE.test(request.headers.get("cookie") || "") || request.headers.has("authorization");
-  const baseQuery = [...url.searchParams.keys()].every(key => key === "target" || TRACKING_QUERY_KEYS.has(key)) && url.searchParams.getAll("target").length <= 1;
-  const canonical = known && target !== DEFAULT_TARGET ? `${ORIGIN}/?target=${target}` : `${ORIGIN}/`;
+  const baseQuery = [...url.searchParams.keys()].every(key => TRACKING_QUERY_KEYS.has(key));
+  const canonical = `${ORIGIN}${known || favorites ? ARCHIVE_PATHS[target] : "/"}`;
   const [label, lead, kind] = known ? PUBLIC_ARCHIVES[target] : favorites
     ? ["즐겨찾기", "시크릿 사용자들이 함께 저장한 글.", "mixed"]
     : ["아카이브를 찾을 수 없습니다", "아카이브 탭에서 공개 목록을 선택해 주세요.", "community"];
@@ -101,6 +101,34 @@ export function publicPageState(request) {
     renderArchive: known && baseQuery && !privateRequest,
     status: known || favorites ? 200 : 404,
   };
+}
+
+export async function servePublicDocument(context, loadArchive) {
+  const url = new URL(context.request.url);
+  const legacyHost = url.hostname === LEGACY_HOST;
+  const informationPath = url.pathname.replace(/\/$/, "");
+  if (INFORMATION_PATHS.has(informationPath)) {
+    if (legacyHost || informationPath !== url.pathname) {
+      return Response.redirect(`${legacyHost ? ORIGIN : url.origin}${informationPath}${url.search}`, 301);
+    }
+    const asset = await context.next();
+    if (url.origin === ORIGIN || !asset.ok) return asset;
+    const response = new Response(asset.body, asset);
+    response.headers.set("x-robots-tag", "noindex, follow");
+    return response;
+  }
+
+  const target = archiveTargetFromUrl(url);
+  const path = Object.hasOwn(ARCHIVE_PATHS, target) ? ARCHIVE_PATHS[target] : null;
+  if (!path && url.pathname !== "/") return context.next();
+  const hasLegacyTarget = url.searchParams.has("target");
+  if (path && (legacyHost || url.pathname !== path || hasLegacyTarget)) {
+    // Preserve the spelling and ordering of the query parameters we keep.
+    const query = hasLegacyTarget ? url.search.slice(1).split("&")
+      .filter(part => !new URLSearchParams(`?${part}`).has("target")).join("&") : url.search.slice(1);
+    return Response.redirect(`${legacyHost ? ORIGIN : url.origin}${path}${query ? `?${query}` : ""}`, 301);
+  }
+  return renderPublicPage(context, loadArchive);
 }
 
 function cell(value, className) {
@@ -178,7 +206,7 @@ export async function renderPublicPage(context, loadArchive) {
   // A conditional/range request must not bypass the dynamic document policy by
   // producing a static-asset 304/206 before we rewrite metadata and content.
   for (const name of ["if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range", "range"]) templateHeaders.delete(name);
-  const template = await context.next(new Request(context.request, { method: "GET", headers: templateHeaders }));
+  const template = await context.next(new Request(new URL("/", context.request.url), { headers: templateHeaders }));
   if (!template.ok || !template.headers.get("content-type")?.includes("text/html")) return template;
 
   let payload = null;
@@ -256,7 +284,7 @@ export async function renderPublicPage(context, loadArchive) {
       element.setInnerContent(`${escapeHtml(page.lead)}<br>${detail}`, { html: true });
     } })
     .on("#archive-tabs a", { element(element) {
-      const target = new URL(element.getAttribute("href") || "/", ORIGIN).searchParams.get("target") || DEFAULT_TARGET;
+      const target = archiveTargetFromUrl(new URL(element.getAttribute("href"), ORIGIN));
       const selected = target === page.target;
       element.setAttribute("aria-selected", String(selected));
       // All links remain keyboard reachable before the JS tab controls attach.

@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import { webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { api as favoritesApi, fixture as favoritesFixture } from "./helpers/favorites-fixture.mjs";
 
 if (!globalThis.crypto) {
   Object.defineProperty(globalThis, "crypto", { value: webcrypto });
@@ -192,6 +193,7 @@ function request(resource, {
   db = new MockDatabase(),
   sameOrigin = true,
   env = testEnv(db),
+  origin = "https://todaycommunity.example",
 } = {}) {
   const headers = new Headers({ Accept: "application/json" });
   if (cookie) {
@@ -201,12 +203,12 @@ function request(resource, {
     headers.set("Content-Type", "application/json");
   }
   if (method === "POST" && sameOrigin) {
-    headers.set("Origin", "https://todaycommunity.example");
+    headers.set("Origin", origin);
     headers.set("Sec-Fetch-Site", "same-origin");
     headers.set("X-TodayCommunity-Auth", "1");
   }
   headers.set("CF-Connecting-IP", "203.0.113.7");
-  const req = new Request(`https://todaycommunity.example/api/auth/${resource}`, {
+  const req = new Request(`${origin}/api/auth/${resource}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -278,6 +280,57 @@ test("logs in the single admin and enforces the same-origin write contract", asy
   assert.equal((await session.json()).state, "admin");
 });
 
+test("new links use the custom domain when issued on the old production host", async () => {
+  const oldOrigin = "https://todaycommunity.pages.dev";
+  const production = "https://todaycommunity.chiment.kr";
+  for (const origin of [oldOrigin, production, "https://preview.todaycommunity.pages.dev", "http://localhost:8788"]) {
+    const db = new MockDatabase();
+    const login = await request("admin/login", { method: "POST", body: { password: ADMIN_PASSWORD }, db, origin });
+    const cookie = cookieFromResponse(login, auth.ADMIN_COOKIE);
+    const created = await request("admin/links", {
+      method: "POST", body: { label: "Owner", expires_in_days: 0 }, cookie, db, origin,
+    });
+    assert.equal(created.status, 201);
+    const link = new URL((await created.json()).secret_url);
+    assert.equal(link.origin, origin === oldOrigin ? production : origin);
+    assert.equal(link.pathname, "/owner/");
+    assert.equal(link.searchParams.get("next"), "/all");
+    assert.match(link.hash, /^#token=[A-Za-z0-9_-]{43}$/);
+  }
+});
+
+test("a pre-existing link exchanged on the custom domain can use the shared favorites API", async t => {
+  const data = await favoritesFixture(1);
+  t.after(() => data.sqlite.close());
+  const origin = "https://todaycommunity.chiment.kr";
+  const token = auth.generateSecretLinkToken();
+  data.sqlite.prepare("UPDATE auth_secret_links SET token_hash = ? WHERE id = 1")
+    .run(await auth.hashSecretLinkToken(token));
+  const exchanged = await request("secret/exchange", {
+    method: "POST", body: { token }, env: data.env, origin,
+  });
+  assert.equal(exchanged.status, 200);
+  assert.equal((await exchanged.json()).state, "authenticated");
+  const cookie = cookieFromResponse(exchanged, auth.AUTHENTICATED_COOKIE);
+  const cookieHeader = exchanged.headers.get("set-cookie");
+  assert.match(cookieHeader, /Path=\/;.*HttpOnly; Secure; SameSite=Strict/u);
+  assert.doesNotMatch(cookieHeader, /Domain=/iu);
+  assert.equal((await (await request("session", { env: data.env, cookie, origin })).json()).state, "authenticated");
+
+  const save = await favoritesApi.onRequest({ env: data.env, request: new Request(`${origin}/api/favorites`, {
+    method: "POST",
+    headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json", "X-TodayCommunity-Write": "1" },
+    body: JSON.stringify({ post_id: 1, saved: true }),
+  }) });
+  assert.equal(save.status, 200);
+  assert.equal((await save.json()).saved, true);
+  const list = await favoritesApi.onRequest({ env: data.env, request: new Request(`${origin}/api/favorites`, {
+    headers: { Cookie: cookie },
+  }) });
+  assert.equal(list.status, 200);
+  assert.deepEqual((await list.json()).posts.map(post => post.post_id), [1]);
+});
+
 test("rejects verifier costs above the Cloudflare Pages PBKDF2 limit", async () => {
   const db = new MockDatabase();
   const originalConsoleError = console.error;
@@ -321,7 +374,7 @@ test("issues, exchanges, lists, and revokes one-time secret links", async () => 
   const createdPayload = await created.json();
   const secretUrl = new URL(createdPayload.secret_url);
   assert.equal(secretUrl.pathname, "/owner/");
-  assert.equal(secretUrl.searchParams.get("next"), "/?target=all");
+  assert.equal(secretUrl.searchParams.get("next"), "/all");
   const rawToken = new URLSearchParams(secretUrl.hash.slice(1)).get("token");
   assert.match(rawToken, /^[A-Za-z0-9_-]{43}$/u);
   assert.equal(db.links.length, 1);

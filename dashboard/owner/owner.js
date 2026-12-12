@@ -1,7 +1,7 @@
 const statusElement = document.querySelector("#owner-status");
 const homeLink = document.querySelector("#home-link");
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
-const DEFAULT_DESTINATION = "/?target=all";
+const DEFAULT_DESTINATION = "/all";
 
 function readSafeDestination() {
   const requested = new URLSearchParams(window.location.search).get("next");
@@ -10,18 +10,14 @@ function readSafeDestination() {
   }
   try {
     const destination = new URL(requested, window.location.origin);
-    const parameters = [...destination.searchParams.keys()];
     if (
       destination.origin !== window.location.origin ||
-      destination.pathname !== "/" ||
-      destination.hash ||
-      destination.searchParams.get("target") !== "all" ||
-      parameters.length !== 1 ||
-      parameters[0] !== "target"
+      destination.pathname !== DEFAULT_DESTINATION ||
+      destination.search || destination.hash
     ) {
       return DEFAULT_DESTINATION;
     }
-    return `${destination.pathname}${destination.search}`;
+    return destination.pathname;
   } catch {
     return DEFAULT_DESTINATION;
   }
@@ -37,6 +33,15 @@ async function exchangeToken() {
   const hash = new URLSearchParams(window.location.hash.slice(1));
   const token = String(hash.get("token") || "");
   const destination = readSafeDestination();
+
+  if (window.location.hostname === "todaycommunity.pages.dev" && TOKEN_PATTERN.test(token)) {
+    // Exchange on the production host so the host-only session cookie follows the user to the archive.
+    const ownerUrl = new URL("https://todaycommunity.chiment.kr/owner/");
+    ownerUrl.searchParams.set("next", destination);
+    ownerUrl.hash = `token=${token}`;
+    window.location.replace(ownerUrl.href);
+    return;
+  }
 
   // Remove the credential from browser history and the address bar before any request.
   window.history.replaceState(null, "", "/owner/");

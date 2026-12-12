@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-
-const source = (await readFile(new URL("../dashboard/app.js", import.meta.url), "utf8"))
-  .replace(/\binitialize\(\);\s*$/, "");
+import { dashboardAppSource as source } from "./dashboard_app_source.mjs";
 
 function harness(fetchImpl) {
   const context = vm.createContext({

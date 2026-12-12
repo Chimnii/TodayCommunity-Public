@@ -3,11 +3,20 @@ import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { publicPageState } from "../functions/_public-page.js";
 import { onRequestGet as loadArchive } from "../functions/api/archive.js";
 
 const pageSource = await readFile(new URL("../functions/_public-page.js", import.meta.url), "utf8");
+const routesSource = await readFile(new URL("../dashboard/archive-routes.js", import.meta.url), "utf8");
 const template = await readFile(new URL("../dashboard/index.html", import.meta.url), "utf8");
-const { publicPageState } = await import(`data:text/javascript;base64,${Buffer.from(pageSource).toString("base64")}`);
+const about = await readFile(new URL("../dashboard/about.html", import.meta.url), "utf8");
+const privacy = await readFile(new URL("../dashboard/privacy.html", import.meta.url), "utf8");
+const origin = "https://todaycommunity.chiment.kr";
+const legacyOrigin = "https://todaycommunity.pages.dev";
+const archivePaths = [
+  ["dcinside-singularity", "/"], ["dcinside-agent-stack", "/agent-stack"], ["fmkorea-munich", "/munich"],
+  ["game-news", "/game-news"], ["ai-practice", "/ai-practice"], ["all", "/all"],
+];
 const literalAiPost = {
   title: 'h_<hex10> " onmouseover="bad() <script>bad()</script>',
   summary: '경로 h_<hex10> & </script><script id="ai-summary-injected">bad()</script>',
@@ -17,25 +26,31 @@ const literalAiPost = {
 
 // Exercise the platform HTMLRewriter rather than substituting a regex HTML mock.
 const runtime = new Miniflare(convertV4MiniflareOptions({
-  modules: true,
   compatibilityDate: "2026-08-01",
   cf: false,
   telemetry: { enabled: false },
-  bindings: { TEMPLATE: template },
-  script: `${pageSource}
+  bindings: { TEMPLATE: template, ABOUT: about, PRIVACY: privacy },
+  modules: [
+    { type: "ESModule", path: "public-page-fixture.js", contents: `
+import { servePublicDocument } from "./functions/_public-page.js";
 export default {
   async fetch(request, env, execution) {
     let apiRequest = null;
     let apiCalls = 0;
     const context = { request, env,
       waitUntil: promise => execution.waitUntil(promise),
-      next: async templateRequest => templateRequest.headers.has("if-none-match")
-        ? new Response(null, {status: 304}) : new Response(env.TEMPLATE, { headers: {
-        "content-type": "text/html; charset=UTF-8", "etag": "old-static-etag",
-        "cache-control": "public, max-age=3600", "last-modified": "Mon, 19 Oct 2026 00:00:00 GMT"
-      } })
+      next: async (assetRequest = request) => {
+        const path = new URL(assetRequest.url).pathname;
+        const asset = ({ "/": env.TEMPLATE, "/about": env.ABOUT, "/privacy": env.PRIVACY })[path];
+        if (!asset) return new Response(null, { status: 404 });
+        if (assetRequest.headers.has("if-none-match")) return new Response(null, { status: 304 });
+        return new Response(assetRequest.method === "HEAD" ? null : asset, { headers: {
+          "content-type": "text/html; charset=UTF-8", "etag": "old-static-etag",
+          "cache-control": "public, max-age=3600", "last-modified": "Mon, 19 Oct 2026 00:00:00 GMT"
+        } });
+      }
     };
-    const response = await renderPublicPage(context, async inner => {
+    const response = await servePublicDocument(context, async inner => {
       apiCalls++;
       apiRequest = inner.request;
       const target = new URL(inner.request.url).searchParams.get("target");
@@ -89,12 +104,15 @@ export default {
     result.headers.set("x-test-api-refresh", apiRequest?.headers.get("x-tc-refresh") || "absent");
     return result;
   }
-}`,
+}` },
+    { type: "ESModule", path: "functions/_public-page.js", contents: pageSource },
+    { type: "ESModule", path: "dashboard/archive-routes.js", contents: routesSource },
+  ],
 }));
 after(async () => runtime.dispose());
 
-async function page(path = "/", headers = {}, origin = "https://todaycommunity.pages.dev") {
-  const response = await runtime.dispatchFetch(`${origin}${path}`, { headers });
+async function page(path = "/", headers = {}, host = origin) {
+  const response = await runtime.dispatchFetch(`${host}${path}`, { headers, redirect: "manual" });
   return { response, html: await response.text() };
 }
 
@@ -104,25 +122,23 @@ function bootstrap(html) {
 }
 
 test("public archives have distinct titles, descriptions and canonical URLs", async () => {
-  const targets = ["dcinside-singularity", "dcinside-agent-stack", "fmkorea-munich", "game-news", "ai-practice", "all"];
   const titles = new Set();
   const descriptions = new Set();
-  for (const target of targets) {
-    const { response, html } = await page(`/?target=${target}`);
+  for (const [target, path] of archivePaths) {
+    const { response, html } = await page(path);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("x-robots-tag"), "index, follow");
     assert.equal(response.headers.get("cache-control"), "private, no-store");
     assert.equal(response.headers.get("etag"), null);
     assert.equal(response.headers.get("last-modified"), null);
-    const expectedCanonical = target === targets[0] ? "/" : `/?target=${target}`;
-    assert.ok(html.includes(`rel="canonical" href="https://todaycommunity.pages.dev${expectedCanonical}"`));
+    assert.ok(html.includes(`rel="canonical" href="${origin}${path}"`));
     titles.add(html.match(/<title>([^<]+)<\/title>/)[1]);
     descriptions.add(html.match(/name="description"\s+content="([^"]+)"/)[1]);
-    const expectedPage = publicPageState(new Request(`https://todaycommunity.pages.dev/?target=${target}`));
+    const expectedPage = publicPageState(new Request(`${origin}${path}`));
     assert.ok(html.includes(`<h1 id="archive-title" tabindex="-1">${expectedPage.heading}</h1>`));
     assert.equal((html.match(/<h1(?:\s|>)/g) || []).length, 1);
     const selectedTabs = [...html.matchAll(/<a\s[^>]*class="archive-tab"[^>]*aria-selected="true"[^>]*href="([^"]+)"/g)];
-    assert.deepEqual(selectedTabs.map(match => match[1]), [expectedCanonical]);
+    assert.deepEqual(selectedTabs.map(match => match[1]), [path]);
     assert.ok(html.includes(`property="og:title" content="${expectedPage.heading} | 오늘의 커뮤니티"`));
     if (expectedPage.selection) {
       assert.ok(html.includes(`<span>${expectedPage.selection.description} <a class="selection-guide-link" href="${expectedPage.selection.url}">선별 기준</a></span>`));
@@ -152,10 +168,10 @@ test("public archives have distinct titles, descriptions and canonical URLs", as
       assert.match(html, /data-content-kind="mixed"/);
     }
   }
-  assert.equal(titles.size, targets.length);
-  assert.equal(descriptions.size, targets.length);
+  assert.equal(titles.size, archivePaths.length);
+  assert.equal(descriptions.size, archivePaths.length);
   const root = await page();
-  assert.equal(bootstrap(root.html).payload.target, targets[0]);
+  assert.equal(bootstrap(root.html).payload.target, "dcinside-singularity");
 });
 
 test("initial community HTML includes escaped topic names and counts from the same single public read", async () => {
@@ -189,7 +205,7 @@ test("initial community HTML includes escaped topic names and counts from the sa
 
 test("topics are not rendered for mixed, article, filtered, private or failed responses", async () => {
   for (const [path, headers] of [
-    ["/?target=all", {}], ["/?target=game-news", {}], ["/?topic=17", {}],
+    ["/all", {}], ["/game-news", {}], ["/?topic=17", {}],
     ["/", {cookie: "__Host-tc_authenticated=private"}], ["/", {"x-test-failure": "1"}],
   ]) {
     const { html } = await page(path, headers);
@@ -209,7 +225,7 @@ test("untrusted stored strings cannot escape a row, link attribute, or bootstrap
 test("private cookie/authorization requests never read or serialize archive data", async () => {
   for (const headers of [{ cookie: "__Host-tc_authenticated=private-secret" },
     { cookie: "other=value; __Host-tc_admin=private-secret" }, { authorization: "Bearer private-secret" }]) {
-    const { response, html } = await page("/?target=all", headers);
+    const { response, html } = await page("/all", headers);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("x-test-api-url"), "not-called");
     assert.equal(response.headers.get("x-robots-tag"), "noindex, follow");
@@ -225,7 +241,7 @@ test("private cookie/authorization requests never read or serialize archive data
 test("filter/page/search URLs stay noindex and cannot receive mismatched default rows", async () => {
   for (const query of ["q=secret-search", "subject=private-subject", "min_upvotes=10", "min_comments=5",
     "page=2", "page_size=50", "cursor=private-cursor", "sort=comments", "topic=1",
-    "exclude_archive=game-news", "unknown_parameter=test", "target=all&target=game-news"]) {
+    "exclude_archive=game-news", "archives=game-news", "unknown_parameter=test"]) {
     const { response, html } = await page(`/?${query}`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("x-test-api-url"), "not-called");
@@ -236,16 +252,108 @@ test("filter/page/search URLs stay noindex and cannot receive mismatched default
 });
 
 test("favorites, retired or unknown targets and preview hosts cannot be indexed", async () => {
-  for (const [query, expectedStatus] of [["favorites", 200], ["dcinside-zeus-pride", 404], ["private-archive", 404], ["", 404], ["constructor", 404]]) {
-    const { response, html } = await page(`/?target=${query}`);
+  for (const [path, expectedStatus] of [["/favorites", 200], ...["dcinside-zeus-pride", "unknown", "private-archive", "", "constructor", "unknown&target=all"].map(target => [`/?target=${target}`, 404])]) {
+    const { response, html } = await page(path);
     assert.equal(response.status, expectedStatus);
+    assert.equal(response.headers.get("location"), null);
     assert.equal(response.headers.get("x-test-api-url"), "not-called");
     assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow");
     assert.equal(bootstrap(html), null);
   }
-  const preview = await page("/?target=game-news", {}, "https://preview.todaycommunity.pages.dev");
+  const preview = await page("/game-news", {}, "https://preview.todaycommunity.pages.dev");
+  assert.equal(preview.response.status, 200);
   assert.equal(preview.response.headers.get("x-robots-tag"), "noindex, follow");
-  assert.match(preview.html, /rel="canonical" href="https:\/\/todaycommunity.pages.dev\/\?target=game-news"/);
+  assert.match(preview.html, /rel="canonical" href="https:\/\/todaycommunity\.chiment\.kr\/game-news"/);
+});
+
+test("legacy target URLs return a single GET or HEAD 301 on production, preview and local hosts", async () => {
+  for (const host of [origin, legacyOrigin, "https://preview.todaycommunity.pages.dev", "http://localhost:8788", "http://127.0.0.1:8788"]) {
+    const destination = host === legacyOrigin ? origin : host;
+    for (const [target, path] of [...archivePaths, ["favorites", "/favorites"]]) {
+      for (const method of ["GET", "HEAD"]) {
+        const query = "q=agent%20tools&utm_source=chatgpt.com&page=2&q=AI";
+        const result = await runtime.dispatchFetch(`${host}/?target=${target}&${query}`, { method, redirect: "manual" });
+        assert.equal(result.status, 301);
+        assert.equal(result.headers.get("location"), `${destination}${path}?${query}`);
+        assert.equal(result.headers.get("x-test-api-calls"), "0");
+        assert.equal(await result.text(), "");
+        const final = await runtime.dispatchFetch(result.headers.get("location"), { method, redirect: "manual" });
+        assert.equal(final.status, 200);
+        assert.equal(final.headers.get("location"), null);
+        await final.text();
+      }
+    }
+  }
+});
+
+test("duplicate targets and trailing slashes normalize to the final document in one hop", async () => {
+  for (const host of [origin, legacyOrigin, "https://preview.todaycommunity.pages.dev"]) {
+    const destination = host === legacyOrigin ? origin : host;
+    const cases = [
+      ["/?target=all&%74arget=game-news&page=2", "/all?page=2"],
+      ["/?target=dcinside-singularity", "/"],
+      ["/game-news?target=all&target=unknown&q=AI", "/game-news?q=AI"],
+      ...["/agent-stack", "/munich", "/game-news", "/ai-practice", "/all", "/favorites"]
+        .map(path => [`${path}/?utm_source=search`, `${path}?utm_source=search`]),
+      ["/favorites/?target=all&cursor=next%3A2%3A2", "/favorites?cursor=next%3A2%3A2"],
+    ];
+    for (const [path, expected] of cases) {
+      const { response } = await page(path, {}, host);
+      assert.equal(response.status, 301, path);
+      assert.equal(response.headers.get("location"), `${destination}${expected}`);
+      const final = await page(expected, {}, destination);
+      assert.equal(final.response.status, 200);
+      assert.equal(final.response.headers.get("location"), null);
+    }
+  }
+  const { response } = await page("/?target=unknown&target=all", {}, legacyOrigin);
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow");
+});
+
+test("the old production host moves clean documents and leaves preview and information assets on their hosts", async () => {
+  for (const path of [...archivePaths.map(([, path]) => path), "/favorites", "/about", "/privacy"]) {
+    const { response } = await page(`${path}?utm_source=old`, {}, legacyOrigin);
+    assert.equal(response.status, 301);
+    assert.equal(response.headers.get("location"), `${origin}${path}?utm_source=old`);
+  }
+  for (const [path, asset] of [["/about", about], ["/privacy", privacy]]) {
+    for (const host of [origin, "https://preview.todaycommunity.pages.dev", "http://localhost:8788"]) {
+      const { response, html } = await page(path, {}, host);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("etag"), "old-static-etag");
+      assert.equal(response.headers.get("x-robots-tag"), host === origin ? null : "noindex, follow");
+      assert.equal(html, asset);
+    }
+    const head = await runtime.dispatchFetch(`${legacyOrigin}${path}`, { method: "HEAD", redirect: "manual" });
+    assert.equal(head.status, 301);
+    assert.equal(head.headers.get("location"), `${origin}${path}`);
+  }
+  for (const host of ["https://preview.todaycommunity.pages.dev", "http://localhost:8788", "http://127.0.0.1:8788"]) {
+    const { response } = await page("/munich", {}, host);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("location"), null);
+    assert.equal(response.headers.get("x-robots-tag"), "noindex, follow");
+  }
+});
+
+test("information paths with trailing slashes normalize in a single GET or HEAD 301", async () => {
+  const query = "?utm_source=old&q=two%20words";
+  for (const path of ["/about", "/privacy"]) {
+    for (const host of [legacyOrigin, origin, "https://preview.todaycommunity.pages.dev", "http://localhost:8788"]) {
+      const destination = host === legacyOrigin ? origin : host;
+      for (const method of ["GET", "HEAD"]) {
+        const response = await runtime.dispatchFetch(`${host}${path}/${query}`, { method, redirect: "manual" });
+        assert.equal(response.status, 301);
+        assert.equal(response.headers.get("location"), `${destination}${path}${query}`);
+        assert.equal(await response.text(), "");
+        const final = await runtime.dispatchFetch(response.headers.get("location"), { method, redirect: "manual" });
+        assert.equal(final.status, 200);
+        assert.equal(final.headers.get("location"), null);
+        await final.text();
+      }
+    }
+  }
 });
 
 test("archive outages return a retryable 503 instead of indexing an empty success", async () => {
@@ -277,17 +385,17 @@ test("bootstrap expiry never exceeds the existing API cache lifetime and refresh
 });
 
 test("page policy is independent of user agent and never copies request secrets into canonical", () => {
-  const normal = publicPageState(new Request("https://todaycommunity.pages.dev/?target=game-news"));
-  const crawler = publicPageState(new Request("https://todaycommunity.pages.dev/?target=game-news", { headers: { "user-agent": "Googlebot" } }));
+  const normal = publicPageState(new Request("https://todaycommunity.chiment.kr/game-news"));
+  const crawler = publicPageState(new Request("https://todaycommunity.chiment.kr/game-news", { headers: { "user-agent": "Googlebot" } }));
   assert.deepEqual(normal, crawler);
-  const filtered = publicPageState(new Request("https://todaycommunity.pages.dev/?target=game-news&q=secret"));
+  const filtered = publicPageState(new Request(`${origin}/game-news?q=secret`));
   assert.equal(filtered.canonical, normal.canonical);
   assert.equal(filtered.renderArchive, false);
 });
 
 test("referral parameters preserve the public first HTML and clean canonical without admitting filters", async () => {
-  for (const query of ["utm_source=chatgpt.com", "target=game-news&utm_source=bing&utm_campaign=news&msclkid=abc"]) {
-    const { response, html } = await page(`/?${query}`);
+  for (const path of ["/?utm_source=chatgpt.com", "/game-news?utm_source=bing&utm_campaign=news&msclkid=abc"]) {
+    const { response, html } = await page(path);
     assert.equal(response.headers.get("x-robots-tag"), "index, follow");
     assert.equal(response.headers.get("x-test-api-calls"), "1");
     assert.ok(bootstrap(html));
@@ -296,7 +404,7 @@ test("referral parameters preserve the public first HTML and clean canonical wit
     assert.equal(tabs.length, 6);
     for (const [tab] of tabs) assert.match(tab, /tabindex="0"/);
   }
-  for (const query of ["utm_source=chatgpt.com&q=AI", "utm_source=x&target=all&target=all", "utm_source=x&token=private"]) {
+  for (const query of ["utm_source=chatgpt.com&q=AI", "utm_source=x&token=private"]) {
     const { response, html } = await page(`/?${query}`);
     assert.equal(response.headers.get("x-robots-tag"), "noindex, follow");
     assert.equal(bootstrap(html), null);
@@ -304,11 +412,11 @@ test("referral parameters preserve the public first HTML and clean canonical wit
 });
 
 test("conditional asset and HEAD requests keep the dynamic status and robots policy", async () => {
-  const conditional = await page("/?target=game-news", { "if-none-match": "old-static-etag", range: "bytes=0-50" });
+  const conditional = await page("/game-news", { "if-none-match": "old-static-etag", range: "bytes=0-50" });
   assert.equal(conditional.response.status, 200);
   assert.ok(bootstrap(conditional.html));
-  for (const [path, status] of [["/?target=game-news", 200], ["/?target=unknown", 404]]) {
-    const response = await runtime.dispatchFetch(`https://todaycommunity.pages.dev${path}`, {method: "HEAD"});
+  for (const [path, status] of [["/game-news", 200], ["/?target=unknown", 404]]) {
+    const response = await runtime.dispatchFetch(`https://todaycommunity.chiment.kr${path}`, {method: "HEAD"});
     assert.equal(response.status, status);
     assert.equal(await response.text(), "");
     assert.equal(response.headers.get("x-test-api-url"), "not-called");
@@ -331,7 +439,7 @@ test("API expiry is absolute, preserved on cache hits, and absent freshness is n
     async match(key) { return stored.get(key.url)?.clone(); },
     async put(key, value) { stored.set(key.url, value.clone()); },
   } };
-  const context = { request: new Request("https://todaycommunity.pages.dev/api/archive?target=dcinside-singularity"),
+  const context = { request: new Request("https://todaycommunity.chiment.kr/api/archive?target=dcinside-singularity"),
     env: { DB: { prepare, batch: items => Promise.all(items.map(item => item.all())) } } };
   try {
     const started = Date.now();
@@ -352,7 +460,7 @@ test("API expiry is absolute, preserved on cache hits, and absent freshness is n
 });
 
 test("AI practices expose escaped summaries and distinguish an unknown publication date", async () => {
-  const { response, html } = await page("/?target=ai-practice");
+  const { response, html } = await page("/ai-practice");
   assert.equal(response.status, 200);
   assert.match(html, /AI 실전 사례 모음/);
   assert.match(html, /class="ai-summary-toggle"/);
@@ -372,7 +480,7 @@ test("AI practices expose escaped summaries and distinguish an unknown publicati
 });
 
 test("AI SSR preserves code placeholders while escaping markup and bootstrap script endings", async () => {
-  const { html } = await page("/?target=ai-practice", { "x-test-ai-literal-markup": "1" });
+  const { html } = await page("/ai-practice", { "x-test-ai-literal-markup": "1" });
   assert.ok(html.includes("h_&lt;hex10&gt;"));
   assert.ok(html.includes('&lt;/script&gt;&lt;script id=&quot;ai-summary-injected&quot;&gt;bad()&lt;/script&gt;'));
   assert.ok(html.includes('<dd>&lt;img src=x onerror=&quot;bad()&quot;&gt; h_&lt;hex10&gt;</dd>'));

@@ -1,5 +1,16 @@
 {
   "version": 1,
-  "include": ["/", "/api/*", "/sitemap.xml"],
+  "include": [
+    "/",
+    "/agent-stack", "/agent-stack/",
+    "/munich", "/munich/",
+    "/game-news", "/game-news/",
+    "/ai-practice", "/ai-practice/",
+    "/all", "/all/",
+    "/favorites", "/favorites/",
+    "/about", "/about/",
+    "/privacy", "/privacy/",
+    "/api/*", "/sitemap.xml"
+  ],
   "exclude": []
 }
