@@ -116,7 +116,8 @@ function retries(kind) {
                       THEN coalesce(json_type(q.descriptor_json,'$.metadata.followup_cursor')='object',0) ELSE 0 END))
               THEN 0
               WHEN (q.work_kind='recent' AND (q.discovered_at>=strftime('%Y-%m-%dT%H:%M:%SZ','now','-14 days')
-                     OR (q.status='pending' AND q.last_error IS NULL))) OR CASE WHEN json_valid(q.descriptor_json)
+                     OR (q.status='pending' AND q.last_error IS NULL
+                         AND q.last_attempt_at>=strftime('%Y-%m-%dT%H:%M:%SZ','now','-14 days')))) OR CASE WHEN json_valid(q.descriptor_json)
                      THEN json_type(q.descriptor_json,'$.metadata.followup_cursor')='object' ELSE 0 END
               THEN CASE WHEN q.next_attempt_at IS NULL OR julianday(q.next_attempt_at)<=julianday('now')
                 THEN 1 ELSE 2 END

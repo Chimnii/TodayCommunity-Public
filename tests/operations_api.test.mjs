@@ -116,6 +116,9 @@ test("old attempts wait for listing while fresh attempts, scheduled retries and 
   add("comments", "backfill", "retry", old, old, '{"metadata":{"followup_cursor":{}}}');
   add("pending", "backfill", "pending", old);
   add("interrupted", "recent", "pending", old);
+  db.sqlite.prepare("UPDATE ai_practice_queue SET last_attempt_at=? WHERE item_id='interrupted'").run(now);
+  add("stale-interruption", "recent", "pending", old);
+  db.sqlite.prepare("UPDATE ai_practice_queue SET last_attempt_at=? WHERE item_id='stale-interruption'").run(old);
   add("overflow", "recent", "pending", old);
   db.sqlite.exec("UPDATE ai_practice_queue SET last_error='Waiting for the next model batch' WHERE item_id='overflow'");
   add("later", "recent", "retry", now, "2099-01-01T00:00:00Z");
@@ -132,7 +135,7 @@ test("old attempts wait for listing while fresh attempts, scheduled retries and 
   const data = await (await get(db)).json();
   const find = body => body.ai.find(row => row.source_key === "ai-practice-hermes");
   const row = find(data);
-  assert.deepEqual([row.retry_ready, row.retry_waiting, row.retry_held, row.retry_truncated], [3, 1, 4, false]);
+  assert.deepEqual([row.retry_ready, row.retry_waiting, row.retry_held, row.retry_truncated], [3, 1, 5, false]);
   assert.equal(data.lanes.find(lane => lane.lane === "ai").events[0].reports, 2);
   assert.doesNotMatch(JSON.stringify(data), /PRIVATE|_buckets|followup_cursor/);
   for (let i = 0; i < 90; i++) add("many" + i, "recent", "retry", now);
