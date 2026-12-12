@@ -276,6 +276,10 @@ test("defaults to the first 30 globally counted posts and preserves recent runs"
     ]
   );
   assert.equal(body.archive.content_kind, "community");
+  const board = body.archives.find(archive => archive.archive_key === "dcinside-singularity");
+  assert.equal(board.active_post_count, 75);
+  assert.equal(board.stats_version, 7);
+  assert.equal(body.archives.some(row => "mutation_token" in row), false);
   assert.equal(
     body.archives.find((archive) => archive.archive_key === "game-news")?.content_kind,
     "article"

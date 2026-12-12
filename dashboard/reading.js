@@ -2,6 +2,7 @@
 // are kept here. No titles, links, searches, account IDs or server writes.
 const OPENED = "tc-reading-open-v1";
 const FRONTS = "tc-reading-fronts-v1";
+const COUNTS = "tc-reading-counts-v1";
 const OFF = "tc-reading-off-v1";
 const INTRO = "tc-intro-v1";
 const MAX_OPENED = 1200;
@@ -24,6 +25,22 @@ function set(store, key, value) {
 function readOpened(store) {
   const list = get(store, OPENED, []);
   return new Set(Array.isArray(list) ? list.filter(positiveId).slice(-MAX_OPENED) : []);
+}
+
+// Net growth is a hint on other tabs, independent of which links were opened.
+// Use the existing catalog revision so cached HTML cannot roll a visit back.
+function validCount(row) {
+  return [row?.active_post_count, row?.stats_version].every(n => Number.isSafeInteger(n) && n >= 0);
+}
+
+function readCounts(store) {
+  const saved = get(store, COUNTS, {});
+  const result = {};
+  for (const key of boards) {
+    const row = saved[key];
+    if (validCount(row)) result[key] = { active_post_count: row.active_post_count, stats_version: row.stats_version };
+  }
+  return result;
 }
 
 function readFronts(store) {
@@ -56,14 +73,31 @@ function rankedAt(target, post) {
 
 export function readingHistory(store) {
   let enabled = get(store, OFF, false) !== true;
+  let counts = enabled ? readCounts(store) : {};
   let opened = enabled ? readOpened(store) : new Set();
   // Keep the baseline immutable for the entire visit, including SPA tab
   // changes, pagination and re-renders after a favorite or summary action.
   let baseline = enabled ? readFronts(store) : {};
   let front = { ...baseline };
   return {
-    observe(target, posts) {
+    grew(row) {
+      const key = row?.archive_key;
+      const prior = enabled && boards.has(key) && counts[key];
+      return Boolean(prior && validCount(row) && row.stats_version > prior.stats_version &&
+        row.active_post_count > prior.active_post_count);
+    },
+    observe(target, posts, catalog) {
       if (!enabled) return;
+      const row = boards.has(target) && Array.isArray(catalog) && catalog.find(item => item?.archive_key === target);
+      if (validCount(row)) {
+        const saved = readCounts(store);
+        const version = Math.max(saved[target]?.stats_version ?? -1, counts[target]?.stats_version ?? -1);
+        if (row.stats_version > version) {
+          saved[target] = { active_post_count: row.active_post_count, stats_version: row.stats_version };
+          counts = saved;
+          set(store, COUNTS, saved);
+        }
+      }
       const seen = {};
       for (const post of posts) {
         const key = boardKey(target, post);
@@ -113,11 +147,14 @@ export function readingHistory(store) {
         enabled = get(store, OFF, false) !== true;
         opened = enabled ? readOpened(store) : new Set();
       }
-      if (key === null || key === OFF || (key === FRONTS && !get(store, key, null))) {
+      if (key === null || key === OFF || key === COUNTS) counts = enabled ? readCounts(store) : {};
+      // A restored browser tab is the same visit. Keep its original marker
+      // unless the visitor cleared or disabled history while away.
+      if (key === OFF || ((key === FRONTS || key === null) && (!enabled || !get(store, FRONTS, null)))) {
         baseline = enabled ? readFronts(store) : {};
         front = { ...baseline };
       }
-      return key === null || key === OPENED || key === OFF || key === FRONTS;
+      return key === null || key === OPENED || key === OFF || key === FRONTS || key === COUNTS;
     },
   };
 }
@@ -142,6 +179,7 @@ export function bindReadingPreferences(root, store) {
   function forget() {
     store.removeItem(OPENED);
     store.removeItem(FRONTS);
+    store.removeItem(COUNTS);
   }
   clear.addEventListener("click", () => {
     try {

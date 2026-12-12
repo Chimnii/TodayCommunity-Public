@@ -344,6 +344,10 @@ function refreshReadingStatus() {
     if (post) showReadingStatus(link, reading.status(state.target, post));
   }
   updateReadingSummary();
+  for (const tab of elements.archiveTabs.querySelectorAll("[data-board-key]")) {
+    const key = tab.dataset.boardKey;
+    renderTabGrowth(tab, state.archive?.archives?.find(row => row.archive_key === key));
+  }
 }
 
 function bindReadingControls() {
@@ -603,7 +607,7 @@ async function loadArchive() {
     archiveBootstrapSnapshot = null;
     if (reading && state.target !== FAVORITES_TARGET && !filteredArchiveRequest() &&
         [defaultSortForTarget(), "added"].includes(state.sortBy) && Number(payload.pagination?.page) === 1) {
-      reading.observe(state.target, payload.posts || []);
+      reading.observe(state.target, payload.posts || [], state.archive.archives);
     }
 
     if (hasSecretLinkSession()) {
@@ -1144,6 +1148,20 @@ function queueArchiveFilterPreferenceSave() {
     });
 }
 
+function renderTabGrowth(tab, archive) {
+  const label = tab.dataset.tabLabel;
+  const grew = archive && archive.archive_key !== state.target && reading?.grew(archive);
+  if (grew) {
+    tab.dataset.growth = "true";
+    tab.title = "지난 확인보다 공개 글이 늘었습니다";
+    tab.setAttribute("aria-label", `${label}, ${tab.title}`);
+  } else {
+    delete tab.dataset.growth;
+    tab.removeAttribute("title");
+    tab.setAttribute("aria-label", label);
+  }
+}
+
 function renderArchiveTabs() {
   const tabs = getAvailableArchives().map((archive) => {
     const key = normalizeTarget(archive?.archive_key);
@@ -1161,6 +1179,9 @@ function renderArchiveTabs() {
     if (short) {
       tab.setAttribute("aria-label", tab.textContent.includes(short) ? tab.textContent : short + " · " + tab.textContent);
       tab.setAttribute("data-short", short);
+      tab.dataset.boardKey = key;
+      tab.dataset.tabLabel = tab.getAttribute("aria-label");
+      renderTabGrowth(tab, archive);
     }
     tab.setAttribute("aria-controls", "archive-board");
     tab.setAttribute("aria-selected", String(key === state.target));

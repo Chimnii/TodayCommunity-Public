@@ -69,6 +69,33 @@ test("AI first publication wins over an old source date, and raw input cannot ex
   assert.doesNotMatch([...store.values.values()].join(""), /PRIVATE|not-public|favorites/u);
 });
 
+test("tab growth is a net increase since that board's own front, never a heartbeat or a cached regression", () => {
+  const store = fixtureStore();
+  const row = (n, v, key = dc) => ({ archive_key: key, active_post_count: n, stats_version: v,
+    display_name: "PRIVATE", updated_at: "PRIVATE" });
+  const first = readingHistory(store);
+  first.observe(dc, [post(10, 15)], [row(100, 1), row(15, 3, ai)]);
+  const current = readingHistory(store);
+  assert.equal(current.grew(row(16, 4, ai)), false);
+  assert.equal(current.grew(row(100, 12)), false);
+  assert.equal(current.grew(row(102, 0)), false);
+  assert.equal(current.grew(row(99, 7)), false);
+  assert.equal(current.grew(row(101, 5)), true);
+  assert.equal(current.grew(row(102, 9, "favorites")), false);
+  assert.equal(current.grew(row("101", 6)), false);
+  current.observe("all", [post(11, 16)], [row(101, 5)]);
+  assert.equal(current.grew(row(101, 5)), true);
+  first.observe(dc, [post(11, 16)], [row(101, 5)]);
+  current.sync("tc-reading-counts-v1");
+  assert.equal(current.grew(row(101, 5)), false);
+  current.observe(dc, [post(10, 15)], [row(95, 3)]);
+  assert.equal(readingHistory(store).grew(row(101, 6)), false);
+  current.observe(dc, [post(12, 17)], [row(102, 7)]);
+  current.sync(null);
+  assert.equal(current.status(dc, post(12, 17)), "new");
+  assert.doesNotMatch([...store.values.values()].join(""), /PRIVATE|favorites/u);
+});
+
 test("storage denial, malformed preferences and bounded open history degrade locally", () => {
   const denied = { getItem() { throw new Error("disabled"); }, setItem() { throw new Error("disabled"); } };
   const memory = readingHistory(denied);
@@ -101,11 +128,13 @@ test("clearing or disabling history works across tabs without losing compact hea
   introPreference(store, true);
   const h = readingHistory(store);
   h.open(5);
-  h.observe(dc, [post(5, 21)]);
+  h.observe(dc, [post(5, 21)], [{ archive_key: dc, active_post_count: 3, stats_version: 5 }]);
+  assert.ok(store.getItem("tc-reading-counts-v1"));
   bindReadingPreferences({ querySelector }, store);
   const toggle = querySelector("#reading-enabled");
   assert.equal(toggle.checked, true);
   querySelector("#reading-clear").click();
+  assert.equal(store.getItem("tc-reading-counts-v1"), null);
   h.sync("tc-reading-open-v1");
   h.sync("tc-reading-fronts-v1");
   assert.equal(h.status(dc, post(5, 21)), "");
@@ -115,6 +144,8 @@ test("clearing or disabling history works across tabs without losing compact hea
   toggle.change();
   h.sync("tc-reading-off-v1");
   h.open(7);
+  h.observe(dc, [post(7, 22)], [{ archive_key: dc, active_post_count: 4, stats_version: 6 }]);
+  assert.equal(store.getItem("tc-reading-counts-v1"), null);
   assert.equal(h.status(dc, post(6, 22)), "");
   assert.equal(h.status(dc, post(7, 22)), "");
   assert.equal(introPreference(store), true);

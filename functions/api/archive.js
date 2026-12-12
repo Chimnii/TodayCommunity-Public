@@ -1226,7 +1226,9 @@ export async function onRequestGet(context) {
 
     const archives = [
       ...publicStatsRows
-        .map(publicArchive)
+        .map(row => ({ ...publicArchive(row),
+          active_post_count: normalizeCount(row.active_post_count),
+          stats_version: normalizeCount(row.stats_version) }))
         .filter((candidate) => candidate?.archive_key !== ALL_TARGET),
       ALL_ARCHIVE,
     ];
