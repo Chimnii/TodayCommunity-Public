@@ -27,7 +27,12 @@ def stage_observations(client, target, posts, checked_at):
                 INSERT INTO dc_curation_queue(source_key,external_post_id,stage,payload,available_at)
                 SELECT ?, value->>'external_post_id',
                        CASE WHEN value->>'qualifies_by'='none' THEN 'title' ELSE 'body' END,
-                       value, ? FROM json_each(?) WHERE true
+                       value, ? FROM json_each(?) AS j
+                WHERE value->>'qualifies_by'!='none' OR NOT EXISTS (
+                    SELECT 1 FROM dc_title_receipts r WHERE r.source_key=?1
+                    AND r.block_id=CAST(j.value->>'external_post_id' AS INTEGER)/256
+                    AND json_type(r.decisions,'$."' || (CAST(j.value->>'external_post_id' AS INTEGER)%256) || '"') IS NOT NULL
+                )
                 ON CONFLICT(source_key,external_post_id) DO UPDATE
                 SET stage='body', payload=excluded.payload, available_at=excluded.available_at, attempts=0
                 WHERE excluded.stage='body' AND dc_curation_queue.stage IN ('title','selected','skipped')

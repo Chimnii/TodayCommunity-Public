@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
@@ -248,6 +248,73 @@ def post(post_id: int, created_at: str, upvotes: int = 5) -> DcinsidePost:
 
 
 class CrawlCycleTests(unittest.TestCase):
+    def test_dc_titles_obey_receipt_without_suppressing_new_qualification(self):
+        from crawler.dc_curation import stage_observations
+        client = SqliteClient()
+        target = get_target("dcinside-singularity")
+        client.query("INSERT INTO dc_title_receipts VALUES(?,1,?)", [target.key, '{"1":1797110000}'])
+        posts = [{"external_post_id": str(i), "qualifies_by": "none"} for i in (1, 257, 258)]
+        stage_observations(client, target, posts, "2026-12-12T00:00:00Z")
+        self.assertEqual({r["external_post_id"] for r in client.query("SELECT * FROM dc_curation_queue")},
+                         {"1", "258"})
+        stage_observations(client, target, [dict(posts[1], qualifies_by="subject")], "2026-12-12T01:00:00Z")
+        self.assertEqual(client.query("SELECT external_post_id FROM dc_curation_queue WHERE stage='body'"),
+                         [{"external_post_id": "257"}])
+
+    def test_recent_first_skips_bump_and_finalizes_only_later_ordered_rows(self):
+        pages = {
+            1: page_html(row(110, "2026-07-16 20:59:00"), row(90, "2026-07-15 20:59:00", upvotes=5),
+                         row(109, "2026-07-16 20:58:00")),
+            2: page_html(row(108, "2026-07-16 20:30:00"), row(107, "2026-07-16 20:28:00")),
+            3: page_html(row(106, "2026-07-15 21:00:01"), row(105, "2026-07-15 20:59:59", upvotes=5)),
+            4: page_html(row(104, "2026-07-15 20:56:00"), row(70, "2026-07-15 20:50:00"),
+                         row(103, "2026-07-15 20:55:00")),
+            5: page_html(row(102, "2026-07-15 20:52:00"), row(101, "2026-07-15 20:51:00")),
+        }
+        settings = replace(config(), recent_first=True)
+        client = SqliteClient()
+        cycle = CrawlCycle(target=get_target("dcinside-singularity"), config=settings, runtime=runtime(settings),
+                           fetcher=MappingFetcher(pages, last_page=5), cycle_started_at=FIXED_NOW,
+                           mode=CYCLE_MODE_BACKFILL, client=client)
+        result = cycle._run_recent_finalization()
+        self.assertEqual(result.unordered_pages, [1, 4])
+        self.assertEqual(result.status, "partial")
+        self.assertFalse(result.target_complete)
+        self.assertEqual(result.stop_reason, "ordered_pages_saved_with_gap")
+        self.assertNotIn("history_frontier_exhausted", cycle.source_state.state_metadata)
+        self.assertEqual(sorted((r.oldest_post_id, r.newest_post_id) for r in cycle.coverage),
+                         [(101, 102), (105, 105)])
+        self.assertEqual(client.query("SELECT * FROM coverage_absences"), [])
+        self.assertEqual({x["external_post_id"] for x in client.query("SELECT external_post_id FROM posts")},
+                         {"90", "105"})
+
+    def test_recent_first_pauses_old_extension_without_marking_history_complete(self):
+        settings = replace(config(), recent_first=True)
+        cycle = CrawlCycle(target=get_target("dcinside-singularity"), config=settings, runtime=runtime(settings),
+                           fetcher=MappingFetcher({}), cycle_started_at=FIXED_NOW, mode=CYCLE_MODE_BACKFILL)
+        result = cycle._run_historical_backfill()
+        self.assertEqual(result.stop_reason, "historical_extension_paused")
+        self.assertFalse(result.target_complete)
+        self.assertEqual(result.scanned_pages, 0)
+
+    def test_late_hot_timeout_saves_validated_candidates_and_still_fails(self):
+        settings = config()
+        client = SqliteClient()
+        def fetch(url, timeout):
+            if "page=2" in url:
+                raise CrawlTimeoutError("second page timeout")
+            return page_html(row(105, "2026-07-16 20:59:00", upvotes=6))
+        cycle = CrawlCycle(target=get_target("dcinside-singularity"), config=settings, runtime=runtime(settings),
+                           fetcher=fetch, cycle_started_at=FIXED_NOW, mode=CYCLE_MODE_HOT, client=client,
+                           curate_new_posts=True)
+        result = cycle.run()
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["source_requests"], 3)
+        self.assertEqual(client.query("SELECT external_post_id,stage FROM dc_curation_queue"),
+                         [{"external_post_id": "105", "stage": "body"}])
+        self.assertEqual(client.query("SELECT status FROM crawl_runs"), [{"status": "failed"}])
+        self.assertEqual(client.query("SELECT * FROM coverage_intervals"), [])
+
     def test_operational_defaults_match_the_allocated_cycle_windows(self) -> None:
         settings = CycleConfig()
 

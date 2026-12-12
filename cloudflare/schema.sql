@@ -1034,6 +1034,12 @@ CREATE TABLE IF NOT EXISTS dc_curation_queue (
 CREATE INDEX IF NOT EXISTS idx_dc_curation_pending
   ON dc_curation_queue(source_key,stage,available_at,external_post_id)
   WHERE payload IS NOT NULL;
+CREATE TABLE IF NOT EXISTS dc_title_receipts (
+  source_key TEXT NOT NULL,
+  block_id INTEGER NOT NULL CHECK(block_id>=0),
+  decisions TEXT NOT NULL CHECK(json_valid(decisions) AND json_type(decisions)='object'),
+  PRIMARY KEY (source_key,block_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dc_curation_clock (
   id INTEGER PRIMARY KEY CHECK(id=1),
   hour_utc TEXT NOT NULL

@@ -85,6 +85,7 @@ class CycleConfig:
     deep_reserved_seconds: float = DEFAULT_DEEP_RESERVED_SECONDS
     block_cooldown_hours: float = DEFAULT_BLOCK_COOLDOWN_HOURS
     transient_fetch_attempts: int = DEFAULT_TRANSIENT_FETCH_ATTEMPTS
+    recent_first: bool = False
 
     def __post_init__(self) -> None:
         if self.finalization_age_hours <= 0:
@@ -150,6 +151,7 @@ class PhaseSummary:
     stop_reason: str = ""
     oldest_seen_at: str = ""
     pages: List[int] = field(default_factory=list)
+    unordered_pages: List[int] = field(default_factory=list)
 
     def metadata(self) -> str:
         return json.dumps(
@@ -162,6 +164,7 @@ class PhaseSummary:
                 "stop_reason": self.stop_reason,
                 "oldest_seen_at": self.oldest_seen_at,
                 "pages": self.pages,
+                **({"unordered_pages": self.unordered_pages} if self.unordered_pages else {}),
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -340,6 +343,12 @@ class CrawlCycle:
         while True:
             try:
                 snapshot = self._fetch_page(page, HOT_PHASE)
+            except CrawlTransientError:
+                # Do not lose fully validated pages on a later transport
+                # failure. The failed request still fails the entire run.
+                if deduped and self.client:
+                    self._persist_hot_posts(summary, list(deduped.values()))
+                raise
             except RuntimeLimitReached as exc:
                 if exc.scope == "cycle":
                     raise
@@ -376,7 +385,12 @@ class CrawlCycle:
                 break
             page += 1
 
-        qualifying_posts = list(deduped.values())
+        self._persist_hot_posts(summary, list(deduped.values()))
+        if self.client:
+            self._record_summary(summary)
+        return summary
+
+    def _persist_hot_posts(self, summary, qualifying_posts):
         if self.mode == CYCLE_MODE_HOT:
             # A later batch failure should leave the freshest Hot candidates
             # persisted first. Keep the legacy scan order in full cycles.
@@ -413,8 +427,6 @@ class CrawlCycle:
                 self.run_started_at,
                 on_batch_persisted=on_batch_persisted,
             )
-            self._record_summary(summary)
-        return summary
 
     def _run_backfill(self) -> List[PhaseSummary]:
         # Recent finalization first connects the moving cutoff boundary to
@@ -476,8 +488,27 @@ class CrawlCycle:
             return summary
 
         cutoff_page = snapshot.page
+        gap = False
         while True:
             eligible = self._eligible_posts(snapshot.posts)
+            if self.config.recent_first and (not snapshot.coverage_ordered or (gap and not eligible)):
+                # An old bumped row may sit among fresh posts. Never make
+                # this page an ID interval, an absence or an end-of-feed proof.
+                gap = True
+                summary.status = "partial"
+                summary.stop_reason = "page_order_not_coverage_safe"
+                summary.matched_posts += self._persist_collection_safe_eligible(snapshot.posts)
+                if snapshot.can_prove_last_page:
+                    return summary
+                try:
+                    snapshot = self._fetch_backfill_page(
+                        snapshot.page + 1, summary, reserve_seconds=self.config.deep_reserved_seconds,
+                        allow_unordered=True,
+                    )
+                except RuntimeLimitReached as exc:
+                    summary.stop_reason = exc.reason
+                    return summary
+                continue
             if not eligible:
                 summary.status = "partial"
                 summary.stop_reason = "cutoff_page_has_no_eligible_posts"
@@ -507,7 +538,10 @@ class CrawlCycle:
             summary.matched_posts += count_qualifying(eligible, self.target)
             summary.committed_intervals += 1 if committed else 0
 
-            if self._mark_history_frontier_exhausted(snapshot, preview):
+            if gap and (rejoined_coverage or snapshot.can_prove_last_page):
+                summary.stop_reason = "ordered_pages_saved_with_gap"
+                return summary
+            if not gap and self._mark_history_frontier_exhausted(snapshot, preview):
                 summary.target_complete = True
                 summary.stop_reason = "recent_frontier_exhausted"
                 return summary
@@ -531,7 +565,7 @@ class CrawlCycle:
                 summary.target_complete = False
                 summary.stop_reason = exc.reason
                 return summary
-            if not snapshot.coverage_ordered:
+            if not snapshot.coverage_ordered and not self.config.recent_first:
                 summary.matched_posts += self._persist_collection_safe_eligible(
                     snapshot.posts
                 )
@@ -712,6 +746,10 @@ class CrawlCycle:
         while True:
             effective_coverage = self._effective_coverage()
             target_id, target_kind = select_history_target(effective_coverage)
+            if self.config.recent_first and target_kind in {"frontier", "bootstrap"}:
+                # Keep established intervals, repair interior gaps only.
+                summary.stop_reason = "historical_extension_paused"
+                return summary
             frontier_exhausted = is_truthy(
                 str(
                     self.source_state.state_metadata.get(
@@ -892,7 +930,7 @@ class CrawlCycle:
             visited[page] = snapshot
             eligible_count = len(self._eligible_posts(snapshot.posts))
 
-            if not snapshot.coverage_ordered and eligible_count > 0:
+            if not snapshot.coverage_ordered and eligible_count > 0 and not self.config.recent_first:
                 summary.matched_posts += self._persist_collection_safe_eligible(snapshot.posts)
                 summary.stop_reason = "page_order_not_coverage_safe"
                 self.source_state.state_metadata["finalize_page_hint"] = page
@@ -1475,6 +1513,8 @@ class CrawlCycle:
         summary.scanned_pages += 1
         summary.scanned_posts += len(snapshot.posts)
         summary.pages.append(snapshot.page)
+        if not snapshot.coverage_ordered:
+            summary.unordered_pages.append(snapshot.page)
         oldest = canonical_utc(snapshot.oldest_created_at)
         if not summary.oldest_seen_at or oldest < summary.oldest_seen_at:
             summary.oldest_seen_at = oldest

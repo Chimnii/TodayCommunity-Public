@@ -201,6 +201,9 @@ class RunAllSourcesTests(unittest.TestCase):
                         get_target(target_key), CYCLE_MODE_BACKFILL
                     )
                 self.assertGreater(config.deep_reserved_seconds, 0)
+                if target_key in ("dcinside-singularity", "dcinside-ai-utilize"):
+                    self.assertTrue(config.recent_first)
+                    self.assertLessEqual(config.deep_reserved_seconds, 90)
                 self.assertLess(
                     config.hot_max_seconds + config.deep_reserved_seconds,
                     config.cycle_max_seconds,

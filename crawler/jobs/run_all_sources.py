@@ -114,13 +114,17 @@ def dc_cycle_config(target: TargetBoard, mode: str) -> CycleConfig:
                 "TC_DEEP_RESERVED_SECONDS", deep_reserved_seconds
             )
 
+    recent_first = mode == CYCLE_MODE_BACKFILL and target.key in {
+        "dcinside-singularity", "dcinside-ai-utilize"
+    }
     return CycleConfig(
         finalization_age_hours=finalization_hours,
         hot_lookback_minutes=lookback_minutes,
         hot_max_seconds=hot_seconds,
         cycle_max_seconds=cycle_seconds,
         min_request_interval_seconds=request_interval,
-        deep_reserved_seconds=deep_reserved_seconds,
+        deep_reserved_seconds=min(90.0, deep_reserved_seconds) if recent_first else deep_reserved_seconds,
+        recent_first=recent_first,
         block_cooldown_hours=cooldown_hours,
         transient_fetch_attempts=transient_attempts,
     )
