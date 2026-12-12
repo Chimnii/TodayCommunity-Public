@@ -639,11 +639,11 @@ class SchemaPreflightTests(unittest.TestCase):
                 "(archive_key ASC, upvotes DESC, created_at ASC, id DESC)",
             ),
             (
-                "idx_posts_active_comments",
-                "comments DESC, created_at ASC, id DESC",
+                "idx_posts_archive_comments",
+                "archive_key, comments DESC, created_at ASC, id DESC",
                 "WHERE status = 'active'",
-                "(comments DESC, created_at DESC, id DESC)",
-                "(comments DESC, created_at ASC, id DESC)",
+                "(archive_key ASC, comments DESC, created_at DESC, id DESC)",
+                "(archive_key ASC, comments DESC, created_at ASC, id DESC)",
             ),
         )
 
@@ -1374,18 +1374,6 @@ class SchemaPreflightTests(unittest.TestCase):
                 "idx_posts_active_created",
                 [],
             ),
-            (
-                "status = 'active'",
-                "upvotes DESC, created_at DESC, id DESC",
-                "idx_posts_active_upvotes",
-                [],
-            ),
-            (
-                "status = 'active'",
-                "comments DESC, created_at DESC, id DESC",
-                "idx_posts_active_comments",
-                [],
-            ),
         )
 
         for where_sql, order_sql, index_name, params in cases:
@@ -1404,6 +1392,32 @@ class SchemaPreflightTests(unittest.TestCase):
                 details = "\n".join(row["detail"] for row in plan)
                 self.assertIn(index_name, details)
                 self.assertNotIn("TEMP B-TREE", details)
+
+    def test_score_sorts_merge_scoped_indexes_before_and_after_migration_030(self):
+        client = SqliteClient()
+        for column in ("upvotes", "comments"):
+            client.query(f"CREATE INDEX idx_posts_active_{column} ON posts "
+                         f"({column} DESC,created_at DESC,id DESC) WHERE status='active'")
+        migration = (Path(__file__).resolve().parents[1] /
+                     "cloudflare/migrations/030_archive_score_indexes.sql").read_text(encoding="utf-8")
+        for attempt in range(3):
+            if attempt:
+                client.connection.executescript(migration)
+            self.assertTrue(validate_schema(client)["valid"])
+            for column in ("upvotes", "comments"):
+                with self.subTest(attempt=attempt, column=column):
+                    for direction in ("ASC", "DESC"):
+                        op = ">" if direction == "ASC" else "<"
+                        branch = (f"SELECT title,{column},created_at,id FROM posts "
+                                  "WHERE status='active' AND archive_key=? "
+                                  f"AND ({column},created_at,id){op}(9,'2026-11-01T00:00:00Z',7)")
+                        sql = f"{branch} UNION ALL {branch} ORDER BY {column} {direction},created_at {direction},id {direction} LIMIT 51"
+                        plan = client.query(f"EXPLAIN QUERY PLAN {sql} /* {attempt} */",
+                                            ["dcinside-singularity", "dcinside-agent-stack"])
+                        details = "\n".join(row["detail"] for row in plan)
+                        self.assertEqual(details.count("idx_posts_archive_" + column), 2, details)
+                        self.assertNotIn("TEMP B-TREE", details)
+                        self.assertNotIn("SCAN posts", details)
 
     def test_missing_active_keyset_index_fails_preflight(self) -> None:
         definition = """CREATE INDEX IF NOT EXISTS idx_posts_active_created

@@ -153,8 +153,6 @@ REQUIRED_INDEXES: Dict[str, Dict[str, Tuple[str, ...]]] = {
 REQUIRED_PARTIAL_INDEXES: Dict[str, Dict[str, Tuple[str, ...]]] = {
     "posts": {
         "idx_posts_active_created": ("created_at", "id"),
-        "idx_posts_active_upvotes": ("upvotes", "created_at", "id"),
-        "idx_posts_active_comments": ("comments", "created_at", "id"),
     },
 }
 
@@ -165,8 +163,6 @@ REQUIRED_INDEX_DIRECTIONS: Dict[str, Dict[str, Tuple[str, ...]]] = {
     },
     "posts": {
         "idx_posts_active_created": ("DESC", "DESC"),
-        "idx_posts_active_upvotes": ("DESC", "DESC", "DESC"),
-        "idx_posts_active_comments": ("DESC", "DESC", "DESC"),
     },
 }
 

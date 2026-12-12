@@ -113,8 +113,8 @@ CREATE INDEX IF NOT EXISTS idx_posts_source_created_at
   ON posts (source_key, created_at DESC);
 
 -- Page-sized archive reads need both the visibility predicate and the complete
--- keyset order in the index. Archive-prefixed variants serve one archive;
--- prefix-free variants serve the public all-archive feed without a sort scan.
+-- keyset order in the index. Multi-archive feeds merge the same per-archive
+-- seeks. Only the rank directory rebuild requires a global date index.
 CREATE INDEX IF NOT EXISTS idx_posts_archive_created_at
   ON posts (archive_key, created_at DESC, id DESC)
   WHERE status = 'active';
@@ -129,14 +129,6 @@ CREATE INDEX IF NOT EXISTS idx_posts_archive_comments
 
 CREATE INDEX IF NOT EXISTS idx_posts_active_created
   ON posts (created_at DESC, id DESC)
-  WHERE status = 'active';
-
-CREATE INDEX IF NOT EXISTS idx_posts_active_upvotes
-  ON posts (upvotes DESC, created_at DESC, id DESC)
-  WHERE status = 'active';
-
-CREATE INDEX IF NOT EXISTS idx_posts_active_comments
-  ON posts (comments DESC, created_at DESC, id DESC)
   WHERE status = 'active';
 
 -- Only hidden news rows participate; normal collection adds no index writes.
