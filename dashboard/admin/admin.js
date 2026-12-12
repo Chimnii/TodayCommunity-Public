@@ -302,12 +302,12 @@ function renderOperations(report) {
     section.append(opsElement("dt", label), opsElement("dd", value, warn ? "ops-warning" : ""));
     overview.append(section);
   }
-  metric("DB 여유", size ? mb(Math.max(0, limits.bytes - size)) : "확인 중", size >= limits.bytes * 0.85);
+  metric("주 DB 여유", size ? mb(Math.max(0, limits.bytes - size)) : "확인 중", size >= limits.bytes * 0.85);
   metric("하루 평균 증감", trend ? (trend.bytes_per_day > 0 ? "+" : "") + mb(trend.bytes_per_day) : "표본 수집 중");
   metric("오늘 수집 읽기", usage.runs ? percent(usage.rows_read, limits.rows_read) : "기록 없음", usage.rows_read >= limits.rows_read * 0.8);
   metric("오늘 수집 쓰기", usage.runs ? percent(usage.rows_written, limits.rows_written) : "기록 없음", usage.rows_written >= limits.rows_written * 0.8);
   const period = trend ? ` · ${formatDate(trend.since)} 이후 평균` : " · 1시간 이상 관측하면 증감 표시";
-  const storage = size ? `${mb(size)} / ${mb(limits.bytes)} 사용` : "DB 크기 확인 중";
+  const storage = size ? `주 DB ${mb(size)} / ${mb(limits.bytes)} 사용` : "주 DB 크기 확인 중";
   const observedDays = trend ? (Date.parse(report.as_of) - Date.parse(trend.since)) / 86400000 : 0;
   const estimate = size && observedDays >= 1 && trend.bytes_per_day > 0
     ? ` · 같은 증가 속도라면 한도까지 약 ${number(Math.max(0, Math.floor((limits.bytes - size) / trend.bytes_per_day)))}일` : "";
@@ -339,6 +339,21 @@ function renderOperations(report) {
   const ai = new Map(report.ai.map(item => [item.source_key.replace(/^ai-practice-/, ""), item]));
   const data = [];
   const problems = [];
+  if (report.history?.length) {
+    const latest = Math.max(...report.history.map(row => Number(row.secondary_bytes)));
+    const names = { crawl: "30일 지난 수집 기록", inventory: "중단한 과거 AI 후보" };
+    const archived = report.history.map(row => {
+      const title = names[row.family] || "기록";
+      const late = row.enabled && (!row.checked_at || Date.parse(report.as_of) - Date.parse(row.checked_at) > 7200000);
+      if (late) problems.push(`${title} 보관 지연`);
+      const status = row.finished ? "완료" : !row.enabled ? "중지" : late ? "대기" : "진행 중";
+      return [title, status, number(row.archived_rows), formatDate(row.checked_at)];
+    });
+    if (latest >= limits.bytes * 0.85) problems.push("보관 DB 여유 15% 이하");
+    const note = latest ? `보관 DB ${mb(latest)} / ${mb(limits.bytes)} 사용 · 최근 보관 시점 기준` : "보관 DB 크기 확인 전";
+    detail.append(opsElement("h3", "수집 기록 보관"), opsElement("p", note),
+      opsTable(["대상", "상태", "누적 건수", "마지막 확인"], archived));
+  }
   for (const [lane, name] of Object.entries(laneNames)) {
     const job = jobs.get(lane);
     const events = new Map((job?.events || []).map(event => [event.source, event]));

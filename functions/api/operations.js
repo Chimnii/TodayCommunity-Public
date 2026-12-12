@@ -36,7 +36,7 @@ function clocks(row) {
 // Only the active window is sampled here. 51 and 501 mean "more than 50/500".
 // No COUNT over the history of posts, evaluations, manifests or queue items.
 const queries = [
-  `SELECT hour_utc,size_bytes,rows_read,rows_written,runs,sampled_at FROM operations_hourly`,
+  `SELECT hour_utc,size_bytes,rows_read,rows_written,runs,sampled_at FROM operations_hourly ORDER BY hour_utc`,
   `SELECT lane,sampled_at,state_json FROM operations_lanes`,
   `SELECT utc_day,rows_read,rows_written,sampled_at FROM operations_account ORDER BY utc_day DESC`,
   `SELECT mode,revision,(SELECT count(*) FROM archive_rank_groups WHERE needs_work=1) AS waiting,
@@ -63,6 +63,9 @@ const queries = [
     FROM (SELECT registration_offset,item_count FROM ai_practice_discovery_manifests
           WHERE manifest_id GLOB 'live:*' AND status='pending' AND lane='recent'
             AND registration_offset<item_count LIMIT 101)`,
+  `SELECT family,enabled,archived_rows,secondary_bytes,checked_at,
+    CASE WHEN through_id IS NOT NULL AND after_id>=through_id THEN 1 ELSE 0 END AS finished
+    FROM collector_history_cursor ORDER BY family`,
 ];
 
 export async function onRequest(context) {
@@ -78,28 +81,33 @@ export async function onRequest(context) {
     if (batch.length !== queries.length || batch.some(r => !Array.isArray(r?.results) || r.success === false)) {
       throw new Error("Incomplete operations snapshot");
     }
-    const [hourly, lanes, account, [rank], dc, ai, [registration]] = batch.map(r => r.results);
+    const [hourly, lanes, account, [rank], dc, ai, [registration], history] = batch.map(r => r.results);
     const now = Date.now();
     const utcDay = new Date(now).toISOString().slice(0, 10);
     const hour = Math.floor(now / 3600000);
     const usage = { rows_read: 0, rows_written: 0, runs: 0 };
     let baseline = null;
+    let previous = null;
     for (const item of hourly) {
       if (item.hour_utc > hour || item.hour_utc <= hour - 192) continue;
       if (item.sampled_at.slice(0, 10) === utcDay) {
         for (const key of Object.keys(usage)) usage[key] += Number(item[key]);
       }
-      if (item.size_bytes > 0 && (!baseline || baseline.sampled_at > item.sampled_at)) baseline = item;
+      if (item.size_bytes > 0) {
+        // A large one-off reduction would otherwise mask growth for eight days.
+        if (!baseline || previous - item.size_bytes >= 1_000_000) baseline = item;
+        previous = item.size_bytes;
+      }
     }
     const size = Number(batch[0].meta?.size_after);
     const days = baseline && (now - Date.parse(baseline.sampled_at)) / 86400000;
-    const trend = days >= 1 / 24 && size > 0 ? {
+    const trend = days >= 1 / 24 && size > 0 && previous - size < 1_000_000 ? {
       since: baseline.sampled_at, bytes_per_day: Math.round((size - baseline.size_bytes) / days),
     } : null;
     return reply({ as_of: new Date(now).toISOString(), utc_day: utcDay, limits,
       size_bytes: size > 0 ? size : null, trend, usage, account: account.filter(r =>
         r.utc_day <= utcDay && Date.parse(r.utc_day) >= Date.parse(utcDay) - 7 * 86400000),
-      rank: rank || null, lanes: lanes.map(clocks), dc, registration,
+      rank: rank || null, lanes: lanes.map(clocks), dc, registration, history,
       ai: ai.map(row => ({ ...row, retry_at: iso(row.retry_at) })),
     }, 200, identity.cookies_to_clear);
   } catch (error) {

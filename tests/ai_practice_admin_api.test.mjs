@@ -12,7 +12,7 @@ const auth = await import(authUrl);
 const source = (await readFile(new URL("../functions/api/ai-practice/[[path]].js", import.meta.url), "utf8"))
   .replace('"../_auth.js"', `"${authUrl}"`);
 const api = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
-const migrations = await Promise.all(["020_ai_practice.sql", "021_ai_practice_backlog.sql"]
+const migrations = await Promise.all(["020_ai_practice.sql", "021_ai_practice_backlog.sql", "031_collector_history.sql"]
   .map(name => readFile(new URL(`../cloudflare/migrations/${name}`, import.meta.url), "utf8")));
 const secret = auth.encodeBase64Url(new Uint8Array(32).fill(39));
 const env = { TC_AUTH_SESSION_SECRET: secret };
@@ -49,6 +49,7 @@ function database(t) {
       "second", "2026-11-01T00:00:00Z", "2026-11-01T00:00:00Z", decision, index + 1);
   }
   sqlite.exec(migrations[1].replace(/\r\n/g, "\n"));
+  sqlite.exec(migrations[2]);
   sqlite.exec(`ALTER TABLE ai_practice_candidates ADD COLUMN validity_json TEXT CHECK(validity_json IS NULL OR json_valid(validity_json));
     ALTER TABLE ai_practice_candidates ADD COLUMN validity_checked_at TEXT;
     ALTER TABLE ai_practice_candidates ADD COLUMN validity_expires_at TEXT;
@@ -381,6 +382,23 @@ test("saving policy stays constant-write with a thousand completed candidates", 
   assert.equal(saved.application.reassessment_count, 0);
   assert.equal(db.sqlite.prepare("SELECT total_changes() AS n").get().n - writes, 3);
   assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM ai_practice_queue WHERE status='processed'").get().n, 1003);
+});
+
+test("packed inventory still counts once even if the source lists the item again", async t => {
+  const db = database(t);
+  const hash = "d".repeat(64);
+  db.sqlite.prepare(`INSERT INTO collector_history_blocks
+    VALUES(?,'inventory',4,4,1,'{}','{}','2026-11-04',NULL)`).run(hash);
+  db.sqlite.prepare("INSERT INTO ai_practice_held VALUES('returning','ai-practice-hermes',?)").run(hash);
+  const stats = async () => (await (await request(db)).json()).application;
+  const before = await stats();
+  assert.deepEqual([before.total_count, before.pending_count, before.historical_count], [4, 1, 1]);
+  db.sqlite.exec(`INSERT INTO ai_practice_queue
+    (item_id,source_key,canonical_url,descriptor_json,discovered_at,updated_at)
+    VALUES('returning','ai-practice-hermes','https://example.com/ret','{}',datetime('now'),datetime('now'))`);
+  const after = await stats();
+  assert.deepEqual([after.total_count, after.pending_count, after.historical_count], [4, 1, 0]);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM collector_history_blocks").get().n, 1);
 });
 
 test("unregistered discovery manifests are reported separately and may contain duplicate URLs", async t => {

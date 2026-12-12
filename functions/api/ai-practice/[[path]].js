@@ -66,10 +66,11 @@ async function loadApplication(db, document) {
           OR COALESCE(json_type(q.descriptor_json,'$.metadata.followup_cursor')='object', 0)) AS automatic
       FROM ai_practice_queue q LEFT JOIN ai_practice_candidates c ON c.item_id = q.item_id)
     SELECT s.source_key, s.board_name AS name,
-      COALESCE(q.total_count, 0) AS total_count, COALESCE(q.pending_count, 0) AS pending_count,
+      COALESCE(q.total_count, 0)+COALESCE(h.n, 0) AS total_count,
+      COALESCE(q.pending_count, 0)+COALESCE(h.n, 0) AS pending_count,
       COALESCE(m.manifest_pending_count, 0) AS manifest_pending_count,
       COALESCE(m.paused_count, 0) AS paused_count,
-      COALESCE(q.historical_count, 0) AS historical_count,
+      COALESCE(q.historical_count, 0)+COALESCE(h.n, 0) AS historical_count,
       COALESCE(q.stale_count, 0) AS stale_count, COALESCE(q.retry_count, 0) AS retry_count,
       COALESCE(q.reassessment_count, 0) AS reassessment_count,
       COALESCE(q.preserved_count, 0) AS preserved_count,
@@ -91,6 +92,8 @@ async function loadApplication(db, document) {
       SUM(CASE WHEN automatic AND status = 'oversized' THEN 1 ELSE 0 END) AS oversized_count,
       SUM(CASE WHEN status = 'review' THEN 1 ELSE 0 END) AS review_count
       FROM queue_state GROUP BY source_key) q ON q.source_key = s.source_key
+    LEFT JOIN (SELECT source_key, COUNT(*) AS n FROM ai_practice_held GROUP BY source_key) h
+      ON h.source_key = s.source_key
     LEFT JOIN (SELECT source_key, SUM(MAX(item_count - registration_offset, 0)) AS manifest_pending_count,
       SUM(CASE WHEN manifest_id NOT GLOB 'live:*' THEN MAX(item_count - registration_offset, 0) ELSE 0 END) AS paused_count
       FROM ai_practice_discovery_manifests WHERE status = 'pending' GROUP BY source_key) m ON m.source_key = s.source_key

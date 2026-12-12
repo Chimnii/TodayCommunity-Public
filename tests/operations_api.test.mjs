@@ -90,6 +90,24 @@ test("admin snapshot reads bounded active ranges, separates UTC usage and preser
   assert.ok(db.reads.every(sql => !/\b(?:posts|ai_practice_candidates|crawl_runs)\b/iu.test(sql)));
 });
 
+test("growth starts after a one-off storage reduction and preserves usage and aggregate-only maintenance", async t => {
+  const db = database(t);
+  const now = Date.now(), hour = Math.floor(now / 3600000);
+  const add = (hours, size) => db.sqlite.prepare("INSERT INTO operations_hourly VALUES (?,?,?,?,?,?,?)")
+    .run((hour - hours) % 192, hour - hours, size, 7, 5, 2, new Date(now - hours * 3600000).toISOString());
+  add(45, 466000000);
+  assert.equal((await (await get(db)).json()).trend, null);
+  add(4, 319900000);
+  add(24, 319000000);
+  db.sqlite.exec("UPDATE collector_history_cursor SET archived_rows=48,enabled=1,secondary_bytes=40000000 WHERE family='crawl'");
+  const report = await (await get(db)).json();
+  assert.ok(Math.abs(report.trend.bytes_per_day - 1000000) < 1000);
+  assert.equal(report.history[0].archived_rows, 48);
+  assert.equal(report.history[0].secondary_bytes, 40000000);
+  assert.equal(report.history[1].finished, 1);
+  assert.ok(db.reads.every(sql => !/collector_history_blocks|ai_practice_held/u.test(sql)));
+});
+
 test("operations responds generically when a query fails", async t => {
   const db = database(t);
   db.batch = () => { throw new Error("PRIVATE failure"); };
