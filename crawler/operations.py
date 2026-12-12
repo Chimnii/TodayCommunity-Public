@@ -95,6 +95,7 @@ def _game_intake(result):
         'decisions': 'decision_count', 'included': 'included_count', 'review': 'review_count',
         'duplicates': 'duplicate_count', 'variants': 'display_variant_count',
         'evaluated_before': 'already_evaluated_count',
+        'unverified_links': 'unverified_link_count',
     }.items()}
     if all(type(n) is int and 0 <= n <= 10_000 for n in counts.values()):
         return counts

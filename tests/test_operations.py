@@ -132,11 +132,11 @@ class OperationsTest(unittest.TestCase):
     def test_game_decision_counts_are_bounded_and_removed_on_failure(self):
         self.add(0, 'game', dict(status='completed', decision_count=5, review_count=1, included_count=3,
                                   duplicate_count=1, display_variant_count=1, already_evaluated_count=6,
-                                  body='private'))
+                                  unverified_link_count=3, body='private'))
         entry = self.state('game')['pipeline']
         self.assertNotIn('private', str(entry))
         self.assertEqual(entry['intake'], dict(decisions=5, included=3, duplicates=1, review=1,
-                                               variants=1, evaluated_before=6))
+                                               variants=1, evaluated_before=6, unverified_links=3))
         self.add(1, 'game', dict(status='failed'))
         self.assertNotIn('intake', self.state('game')['pipeline'])
 

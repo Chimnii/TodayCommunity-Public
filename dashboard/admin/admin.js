@@ -450,7 +450,8 @@ function renderOperations(report) {
     intake.append(opsElement("summary", "게임소식·AI 실전 선정 결과"));
     if (game?.intake) {
       const g = game.intake;
-      intake.append(opsElement("p", `게임소식 · ${formatDate(game.at)} · 판정 ${number(g.decisions)}건 중 선정 ${number(g.included)}건, 검토 ${number(g.review)}건, 중복 제외 ${number(g.duplicates)}건. 판정 전에 기존 처리 ${number(g.evaluated_before)}건, 같은 기사의 다른 주소 ${number(g.variants)}건을 건너뛰었어요.`));
+      const held = g.unverified_links ? ` 최신 목록과 발행일을 확인할 수 없는 관련 링크 ${number(g.unverified_links)}건은 보류했어요.` : "";
+      intake.append(opsElement("p", `게임소식 · ${formatDate(game.at)} · 판정 ${number(g.decisions)}건 중 선정 ${number(g.included)}건, 검토 ${number(g.review)}건, 중복 제외 ${number(g.duplicates)}건. 판정 전에 기존 처리 ${number(g.evaluated_before)}건, 같은 기사의 다른 주소 ${number(g.variants)}건을 건너뛰었어요.${held}`));
     }
     if (intakeRows.length) {
       intake.append(opsTable(["AI 출처", "목록", "목록 성공", "본문 완료 / 미완료 / 보류", "판정 / 선정", "최근 시도"], intakeRows),

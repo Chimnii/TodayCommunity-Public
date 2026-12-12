@@ -184,7 +184,7 @@ test("the latest selection counts do not expose raw fetches, URLs, reasons or un
     hermes: { ...event, intake: { ...intake, listing: "PRIVATE" } },
     langchain: { ...event, intake: { ...intake, decisions: 0 } },
     paperclip: { ...event, intake: { ...intake, listed: 100001 } } }));
-  const game = { decisions: 7, included: 3, review: 1, duplicates: 1, evaluated_before: 3, variants: 0 };
+  const game = { decisions: 7, included: 3, review: 1, duplicates: 1, evaluated_before: 3, variants: 0, unverified_links: 2 };
   insert.run("game", now, JSON.stringify({ pipeline: { ...event, intake: { ...game, title: "PRIVATE" } } }));
   const report = await (await get(db)).json();
   const ai = report.lanes.find(item => item.lane === "ai").events;

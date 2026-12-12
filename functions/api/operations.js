@@ -60,6 +60,7 @@ function intakeSummary(lane, source, event) {
       !["success", "failure", "partial", "deferred"].includes(value.listing))) return null;
   const counts = game ? ["decisions", "included", "review", "duplicates", "evaluated_before", "variants"]
     : ["decisions", "included", "listed", "bodies", "incomplete", "held"];
+  if (game && Object.hasOwn(value, "unverified_links")) counts.push("unverified_links");
   if (counts.some(key => !Number.isSafeInteger(value[key]) || value[key] < 0 ||
       value[key] > (key === "listed" ? 100_000 : 10_000)) || value.included > value.decisions) return null;
   const sample = Object.fromEntries(counts.map(key => [key, value[key]]));
