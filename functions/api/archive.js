@@ -1,3 +1,5 @@
+import { rankStateSql, readRankedPage } from "../_archive-rank.js";
+
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
 const AI_PRACTICE_TARGET = "ai-practice";
@@ -58,6 +60,13 @@ async function storePublicCache(cache, key, response, context) {
   })();
   if (typeof context.waitUntil === "function") context.waitUntil(write);
   else await write;
+}
+
+function rankUnavailable() {
+  return jsonResponse({
+    error: "지금은 페이지 번호로 바로 이동할 수 없습니다. 처음 페이지에서 계속 탐색해 주세요.",
+    code: "rank_jump_unavailable",
+  }, 409);
 }
 
 function normalizePositiveInteger(rawValue, fallback, max = Number.MAX_SAFE_INTEGER) {
@@ -240,7 +249,7 @@ function buildCacheKey(
 ) {
   const cacheUrl = new URL(url.pathname, url.origin);
   const normalized = {
-    format: "quick-pages-v4",
+    format: "quick-pages-v5",
     ...(target === AI_PRACTICE_TARGET ? { ordering: AI_ORDERING_VERSION } : {}),
     target,
     page: String(requestedPage),
@@ -716,10 +725,17 @@ export async function onRequestGet(context) {
 
     // This endpoint contains only public data. Personal feedback and auth stay
     // in their separate no-store endpoints; cookies do not vary this response.
+    const rankRequested = url.searchParams.get("jump") === "1" && !cursor && requestedPage > QUICK_PAGE_COUNT;
+    const rankEligible = context.env.ARCHIVE_RANK_JUMPS !== "0" && !filteredMode && sort === "created_at"
+      && [20, 30, 50, 100].includes(pageSize);
+    if (rankRequested && !rankEligible) {
+      return rankUnavailable();
+    }
     const bypassCache = context.request.headers.get("x-tc-refresh") === "1" ||
       /(?:no-cache|no-store)/i.test(context.request.headers.get("cache-control") || "");
-    const cacheable = !bypassCache;
-    const edgeCache = cacheable ? globalThis.caches?.default : null;
+    const cacheable = !rankRequested && !bypassCache;
+    const metadataCache = bypassCache ? null : globalThis.caches?.default;
+    const edgeCache = cacheable ? metadataCache : null;
     const cacheKey = buildCacheKey(url, {
       target,
       pageSize,
@@ -733,7 +749,7 @@ export async function onRequestGet(context) {
       excludedArchives,
       cursor: rawCursor,
     });
-    usage.cache = bypassCache ? "bypass" : "miss";
+    usage.cache = cacheable ? "miss" : "bypass";
     if (edgeCache) {
       let cached = null;
       try { cached = await edgeCache.match(cacheKey); }
@@ -747,11 +763,12 @@ export async function onRequestGet(context) {
     }
 
     const db = meteredDatabase(context.env.DB, usage);
-    const statsResult = await db
+    const statsStatement = db
       .prepare(
         `
         SELECT archive.archive_key, archive.display_name, archive.description,
                archive.content_kind, archive.display_order, archive.updated_at,
+               ${rankEligible && !rankRequested ? "(SELECT mode FROM archive_rank_state WHERE id = 1) AS rank_mode," : ""}
                COALESCE(stats.active_post_count, 0) AS active_post_count,
                COALESCE(stats.latest_seen_at, '') AS latest_seen_at,
                COALESCE(stats.stats_version, 0) AS stats_version,
@@ -762,9 +779,14 @@ export async function onRequestGet(context) {
         WHERE archive.is_public = 1
         ORDER BY archive.display_order ASC, archive.archive_key ASC
         `
-      )
-      .all();
+      );
+    const [statsResult, rankState] = rankRequested
+      ? await db.batch([statsStatement, db.prepare(rankStateSql)])
+      : [await statsStatement.all()];
     const publicStatsRows = statsResult.results ?? [];
+    const initialRank = rankState?.results[0];
+    const rankSupported = rankEligible && (initialRank?.mode ?? publicStatsRows[0]?.rank_mode) === "public";
+    if (rankRequested && !rankSupported) return rankUnavailable();
     const selectedArchiveRow = allArchives
       ? null
       : publicStatsRows.find((row) => row.archive_key === target);
@@ -778,23 +800,23 @@ export async function onRequestGet(context) {
       excludedArchives
     );
     const statsSummary = summarizeStats(relevantStatsRows);
-    const totalPosts = statsSummary.totalPosts;
-    const exactTotalPages = Math.ceil(totalPosts / pageSize);
-    const sequentialMode = filteredMode || allArchives || Boolean(cursor) || exactTotalPages > QUICK_PAGE_COUNT;
+    let totalPosts = statsSummary.totalPosts;
+    let exactTotalPages = Math.ceil(totalPosts / pageSize);
+    const sequentialMode = rankRequested || filteredMode || allArchives || Boolean(cursor) || exactTotalPages > QUICK_PAGE_COUNT;
     const totalPages = sequentialMode ? null : exactTotalPages;
-    const page = cursor?.page ?? (filteredMode ? 1
+    let page = cursor?.page ?? (filteredMode ? 1
       : Math.min(requestedPage, Math.max(exactTotalPages, 1)));
-    if (sequentialMode && !filteredMode && !cursor && page > QUICK_PAGE_COUNT && page !== exactTotalPages) {
+    if (!rankRequested && sequentialMode && !filteredMode && !cursor && page > QUICK_PAGE_COUNT && page !== exactTotalPages) {
       return jsonResponse({ error: "1~5페이지는 바로 이동할 수 있습니다. 그 이후는 이전·다음으로 이동해 주세요.", code: "deep_page_requires_cursor" }, 400);
     }
     // Numeric jumps on small archives seek from the nearest end; large archives
     // and sparse filters use bounded candidate windows and tuple cursors.
-    const offset = (page - 1) * pageSize;
+    let offset = (page - 1) * pageSize;
     const reverseOffset = Math.max(0, totalPosts - offset - pageSize);
-    const reversePage = !cursor && !filteredMode && page > 1 && reverseOffset < offset;
+    const reversePage = !rankRequested && !cursor && !filteredMode && page > 1 && reverseOffset < offset;
     const direction = cursor?.direction ?? (reversePage ? "previous" : "next");
     const visibleLimit = reversePage ? Math.min(pageSize, Math.max(0, totalPosts - offset)) : pageSize;
-    const shallowSkip = sequentialMode && !filteredMode && !cursor && !reversePage ? offset : 0;
+    const shallowSkip = !rankRequested && sequentialMode && !filteredMode && !cursor && !reversePage ? offset : 0;
     const candidateLimit = filteredMode ? MAX_SCAN_ROWS : shallowSkip + visibleLimit + 1;
     const communityArchive = archive.content_kind === "community";
     if (!communityArchive && topicId > 0) {
@@ -811,9 +833,9 @@ export async function onRequestGet(context) {
       [row.archive_key, row.content_kind]).sort((a, b) => a[0].localeCompare(b[0]))));
     const metadataKey = new Request(metadataUrl.toString());
     let cachedMetadata = null;
-    if (edgeCache) {
+    if (metadataCache) {
       try {
-        const entry = await edgeCache.match(metadataKey);
+        const entry = await metadataCache.match(metadataKey);
         const value = entry ? await entry.json() : null;
         if (value && Array.isArray(value.sources) && Array.isArray(value.runs)
             && Number.isFinite(value.expires_at) && value.expires_at > Date.now()
@@ -846,39 +868,43 @@ export async function onRequestGet(context) {
             `
           )
           .bind(target);
+    // If all ten newest runs are public, no older run can qualify.
+    // Otherwise retain the bounded per-source lookup for sparse visibility.
     const runsStatement = allArchives
-      ? db.prepare(
-          `
-          WITH archive_sources AS (
-            SELECT sources.source_key, sources.site_name, sources.board_name
-            FROM sources
-            INNER JOIN archives AS source_archive
-              ON source_archive.archive_key = sources.archive_key
-            WHERE source_archive.is_public = 1
+      ? db.prepare(`
+          WITH newest AS MATERIALIZED (
+            SELECT id, source_key FROM crawl_runs ORDER BY id DESC LIMIT 10
+          ), visible AS MATERIALIZED (
+            SELECT newest.id FROM newest
+            CROSS JOIN sources ON sources.source_key = newest.source_key
+            CROSS JOIN archives ON archives.archive_key = sources.archive_key
+            WHERE archives.is_public = 1
+          ), complete AS MATERIALIZED (
+            SELECT EXISTS (SELECT 1 FROM visible LIMIT 1 OFFSET 9) AS ok
+          ), recent_ids AS (
+            SELECT id FROM visible WHERE (SELECT ok FROM complete)
+            UNION ALL
+            SELECT CAST(ids.value AS INTEGER) AS id FROM sources
+            JOIN archives ON archives.archive_key = sources.archive_key AND archives.is_public = 1
+            CROSS JOIN json_each((
+              SELECT json_group_array(id) FROM (
+                SELECT id FROM crawl_runs INDEXED BY idx_crawl_runs_source_id
+                WHERE source_key = sources.source_key ORDER BY id DESC LIMIT 10
+              )
+            )) AS ids
+            WHERE NOT (SELECT ok FROM complete)
+            ORDER BY id DESC LIMIT 10
           )
           SELECT runs.source_key, sources.site_name, sources.board_name,
-                 runs.run_type, runs.status, runs.scanned_pages, runs.scanned_posts,
-                 runs.matched_posts, runs.started_at, runs.finished_at,
-                 CASE
-                   WHEN runs.status IN ('failed', 'blocked')
-                    AND runs.error_message IS NOT NULL
-                    AND TRIM(runs.error_message) <> ''
-                   THEN 1
-                   ELSE 0
-                 END AS had_error
-          FROM archive_sources AS sources
-          INNER JOIN crawl_runs AS runs
-            ON runs.id IN (
-              SELECT source_runs.id
-              FROM crawl_runs AS source_runs
-              WHERE source_runs.source_key = sources.source_key
-              ORDER BY source_runs.id DESC
-              LIMIT 10
-            )
+                 runs.run_type, runs.status, runs.scanned_pages, runs.scanned_posts, runs.matched_posts,
+                 runs.started_at, runs.finished_at,
+                 CASE WHEN runs.status IN ('failed', 'blocked')
+                           AND TRIM(COALESCE(runs.error_message, '')) <> ''
+                      THEN 1 ELSE 0 END AS had_error
+          FROM recent_ids CROSS JOIN crawl_runs AS runs ON runs.id = recent_ids.id
+          CROSS JOIN sources ON sources.source_key = runs.source_key
           ORDER BY runs.id DESC
-          LIMIT 10
-          `
-        )
+        `)
       : db
           .prepare(
             `
@@ -951,7 +977,17 @@ export async function onRequestGet(context) {
       created_at, created_at_raw, created_at_basis, created_at_precision, first_published_at,
       upvotes, comments, qualifies_by, fetched_at, first_seen_at, last_seen_at,
       status, id AS cursor_id`;
-    if (sequentialMode) {
+    let batchResults;
+    if (rankRequested) {
+      const ranked = await readRankedPage(db, relevantStatsRows.map(row => row.archive_key),
+        allArchives ? excludedArchives : null, requestedPage, pageSize, columns, batchStatements, initialRank);
+      if (!ranked) return rankUnavailable();
+      batchResults = ranked.results;
+      page = ranked.page;
+      totalPosts = ranked.total;
+      exactTotalPages = Math.ceil(totalPosts / pageSize);
+      offset = (page - 1) * pageSize;
+    } else if (sequentialMode) {
       const filter = buildCandidateFilter(query, minUpvotes, minComments, subject, topicId);
       const candidateBindings = [];
       // SQLite merges the ordered archive index scans up to one shared limit. Private and
@@ -984,7 +1020,7 @@ export async function onRequestGet(context) {
       `).bind(target, visibleLimit, reversePage ? reverseOffset : offset));
     }
 
-    const batchResults = await db.batch(batchStatements);
+    batchResults ??= await db.batch(batchStatements);
     const sourceResult = batchResults[0];
     const runResult = batchResults[1];
     const requestedPostResult = batchResults[requestedPostIndex];
@@ -1020,9 +1056,9 @@ export async function onRequestGet(context) {
           : null,
       })
     );
-    if (!cachedMetadata && edgeCache) {
+    if (!cachedMetadata && metadataCache) {
       const metadata = { sources, runs, topic_trends: topicTrends, expires_at: Date.now() + 120_000 };
-      await storePublicCache(edgeCache, metadataKey, jsonResponse(metadata), context);
+      await storePublicCache(metadataCache, metadataKey, jsonResponse(metadata), context);
     }
     const postRows = (requestedPostResult.results ?? []).slice(shallowSkip);
     const matchingRows = sequentialMode
@@ -1034,7 +1070,7 @@ export async function onRequestGet(context) {
     const visibleRows = direction === "previous" ? [...queryRows].reverse() : queryRows;
     const hasPrevious = sequentialMode
       ? direction === "previous" ? page > 1 && canContinue : page > 1 : page > 1;
-    const hasNext = sequentialMode
+    const hasNext = rankRequested ? page < exactTotalPages : sequentialMode
       ? direction === "previous" ? !reversePage : canContinue : page < exactTotalPages;
     const exhaustedBoundary = cursor ? {
       cursor_id: cursor.key.at(-1),
@@ -1084,6 +1120,7 @@ export async function onRequestGet(context) {
         page_size: pageSize,
         total_pages: totalPages,
         quick_page_count: filteredMode ? null : Math.min(QUICK_PAGE_COUNT, exactTotalPages),
+        ...(rankSupported && exactTotalPages > QUICK_PAGE_COUNT + 1 ? { rank_jump: true } : {}),
         visible_from: visibleFrom,
         visible_to: visibleTo,
         has_previous: hasPrevious,
@@ -1095,7 +1132,7 @@ export async function onRequestGet(context) {
       posts,
     }, 200, cacheable);
     response.headers.set("x-tc-cache", usage.cache);
-    if (cachedMetadata) {
+    if (cacheable && cachedMetadata) {
       // Layering response caches must not extend metadata freshness to 240s.
       const remaining = Math.max(0, Math.floor((cachedMetadata.expires_at - Date.now()) / 1000));
       response.headers.set("cache-control", `public, max-age=${Math.min(15, remaining)}, s-maxage=${remaining}`);

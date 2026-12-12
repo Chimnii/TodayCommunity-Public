@@ -156,6 +156,10 @@ def main() -> None:
         browser_config=browser_config,
         max_pages_per_target=args.max_pages_per_target,
     )
+    from crawler.archive_rank import finish_rank_maintenance
+    maintenance = finish_rank_maintenance(client)
+    if maintenance is not None:
+        result["archive_rank_maintenance"] = maintenance
     print(json.dumps(result, ensure_ascii=False, indent=2))
     from crawler.collection_health import publish_health
     publish_health(result, "fm")

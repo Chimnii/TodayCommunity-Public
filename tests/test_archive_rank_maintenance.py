@@ -1,0 +1,161 @@
+import json
+import os
+import sqlite3
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from crawler.archive_rank import finish_rank_maintenance
+from crawler.d1 import D1Client, D1RunBudget
+from crawler.jobs.scan_new_posts import upsert_posts, upsert_source
+from crawler.targets import get_target
+from tests.test_scan_new_posts import sample_post
+
+
+class RankMaintenanceWriterTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+        self.db.executescript(Path("cloudflare/schema.sql").read_text(encoding="utf-8"))
+        self.db.execute("""INSERT INTO sources(source_key,site_name,board_name,board_url)
+                          VALUES ('fixture','Fixture','Fixture','https://fixture.invalid')""")
+        self.db.commit()
+        self.client = D1Client("account", "database", "fixture")
+        self.fail_repack = False
+        self.repack_requests = 0
+        self.side_requests = 0
+        self.post_insert = """INSERT INTO posts(source_key, external_post_id,title,post_url,created_at,created_at_raw,
+          fetched_at,first_seen_at,last_seen_at,qualifies_by)
+          VALUES ('fixture',?,'Fixture','https://fixture.invalid','2026-01-01T00:00:00Z','','','','','fixture')"""
+
+    def _request(self, client, endpoint, payload):
+        self.assertEqual(endpoint, "query")
+        if client is not self.client:
+            self.side_requests += 1
+            self.assertEqual(client.timeout_seconds, 2)
+            if "batch" in payload:
+                self.repack_requests += 1
+        replies = []
+        with self.db:
+            for i, item in enumerate(payload.get("batch", [payload])):
+                cursor = self.db.execute(item["sql"], item["params"])
+                results = [dict(row) for row in cursor.fetchall()]
+                if client is not self.client and self.fail_repack and i == 5:
+                    raise RuntimeError("simulated separate maintenance transaction failure")
+                replies.append({"success": True, "results": results,
+                                "meta": {"rows_read": len(results), "rows_written": max(0, cursor.rowcount)}})
+        return {"success": True, "result": replies}
+
+    def _insert(self, start, stop):
+        self.client.batch([(self.post_insert, [str(i)]) for i in range(start, stop)])
+
+    def _rank(self):
+        return self.db.execute("SELECT mode,revision FROM archive_rank_state").fetchone()
+
+    def _seed_empty_directory(self):
+        self.db.execute("UPDATE archive_rank_state SET mode='validating',groups_json=?",
+                        (json.dumps({"g1_0": ["", -9007199254740991, {}]}),))
+        self.db.execute("INSERT INTO archive_rank_groups(group_key,cells_json) VALUES ('g1_0',?)",
+                        (json.dumps({"c0": ["", -9007199254740991, 0, {}]}),))
+        self.db.execute("INSERT INTO archive_rank_boundaries VALUES ('',-9007199254740991,'g1_0','c0')")
+        self.db.commit()
+
+    def test_off_by_default_and_no_request_without_committed_writes(self):
+        with patch.object(D1Client, "_request", autospec=True, side_effect=self._request):
+            with patch.dict(os.environ, {"TC_ARCHIVE_RANK_MAINTENANCE": "1"}):
+                self.assertIsNone(finish_rank_maintenance(self.client))
+            with patch.dict(os.environ, {"TC_ARCHIVE_RANK_MAINTENANCE": "0"}):
+                self._insert(0, 1)
+                self.assertIsNone(finish_rank_maintenance(self.client))
+                self.assertEqual(self.side_requests, 0)
+            with patch.dict(os.environ, {"TC_ARCHIVE_RANK_MAINTENANCE": "1"}):
+                self.assertEqual(finish_rank_maintenance(self.client)["status"], "off")
+                self.assertEqual(self.side_requests, 1)
+                self.assertEqual(self.repack_requests, 0)
+            self.assertEqual(tuple(self._rank()), ("off", 0))
+
+    def test_failed_repack_keeps_committed_posts_and_next_save_can_retry(self):
+        self._seed_empty_directory()
+        with patch.dict(os.environ, {"TC_ARCHIVE_RANK_MAINTENANCE": "1"}), patch.object(
+            D1Client, "_request", autospec=True, side_effect=self._request
+        ):
+            self._insert(0, 8)
+            self.assertEqual(finish_rank_maintenance(self.client)["status"], "idle")
+
+            self._insert(8, 64)
+            saved = self.client.usage_summary()
+            revision = self._rank()["revision"]
+            self.fail_repack = True
+            failed = finish_rank_maintenance(self.client)
+            self.assertEqual(failed["status"], "error")
+            self.assertEqual(failed["d1_usage"]["failed_request_count"], 1)
+            self.assertEqual(self.client.usage_summary(), saved)
+            self.assertEqual(self._rank()["revision"], revision)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM posts").fetchone()[0], 64)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM archive_rank_build").fetchone()[0], 0)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM archive_rank_groups WHERE needs_work=1").fetchone()[0], 1)
+            self.fail_repack = False
+            self._insert(64, 65)
+            self.assertEqual(finish_rank_maintenance(self.client)["status"], "repacked")
+            self.assertEqual(self.repack_requests, 2)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM posts").fetchone()[0], 65)
+            group_json = self.db.execute("SELECT groups_json FROM archive_rank_state").fetchone()[0]
+            n = sum(sum(v[2].values()) for v in json.loads(group_json).values())
+            self.assertEqual(n, 65)
+            self.assertEqual(finish_rank_maintenance(self.client)["status"], "idle")
+
+    def test_collection_budget_skips_optional_work_without_a_second_request(self):
+        self._seed_empty_directory()
+        self.client = D1Client("account", "database", "fixture", run_budget=D1RunBudget(20000, 2000))
+        with patch.dict(os.environ, {"TC_ARCHIVE_RANK_MAINTENANCE": "1"}), patch.object(
+            D1Client, "_request", autospec=True, side_effect=self._request
+        ):
+            self._insert(0, 1)
+            self.assertEqual(finish_rank_maintenance(self.client)["status"], "collection_budget")
+            self.assertIsNone(self.client.budget_status()["stop_reason"])
+            self.assertEqual(self.side_requests, 0)
+
+    def test_inconsistent_work_closes_the_directory_without_rewriting_posts(self):
+        self._seed_empty_directory()
+        with patch.dict(os.environ, {"TC_ARCHIVE_RANK_MAINTENANCE": "1"}), patch.object(
+            D1Client, "_request", autospec=True, side_effect=self._request
+        ):
+            self._insert(0, 35)
+            self.db.execute("UPDATE archive_rank_groups SET cells_json=json_set(cells_json,'$.c0[2]',34)")
+            self.db.commit()
+            self.assertEqual(finish_rank_maintenance(self.client)["status"], "off")
+            self.assertEqual(self._rank()["mode"], "off")
+            self.assertEqual(self.db.execute("SELECT count(*) FROM posts").fetchone()[0], 35)
+
+    def test_real_community_writer_commits_batches_before_repack_and_keeps_stats(self):
+        target = get_target("dcinside-singularity")
+        stamp = "2026-07-20T00:00:00Z"
+        self._seed_empty_directory()
+        with patch.dict(os.environ, {"TC_ARCHIVE_RANK_MAINTENANCE": "1"}), patch.object(
+            D1Client, "_request", autospec=True, side_effect=self._request
+        ):
+            upsert_source(self.client, target, stamp)
+            upsert_posts(self.client, target, [sample_post(i) for i in range(1, 66)], stamp)
+            current = self.client.query("SELECT active_post_count FROM archive_stats WHERE archive_key=?",
+                                        [target.archive_key])
+            self.assertEqual(current, [{"active_post_count": 65}])
+            self.assertEqual(self.side_requests, 0)
+            self.assertEqual(finish_rank_maintenance(self.client)["status"], "repacked")
+            self.assertEqual(self.repack_requests, 1)
+            self.assertEqual(self.client.query("SELECT COUNT(*) AS n FROM posts"), [{"n": 65}])
+            self.assertEqual(self.client.query("SELECT COUNT(*) AS n FROM archive_rank_boundaries"), [{"n": 5}])
+
+    def test_inline_trigger_failure_rolls_back_the_post_until_rank_is_turned_off(self):
+        self._seed_empty_directory()
+        self.db.executescript("""
+            CREATE TRIGGER test_reject_rank_update BEFORE UPDATE ON archive_rank_groups
+            BEGIN SELECT RAISE(ABORT, 'synthetic rank write failure'); END;
+        """)
+        with patch.object(D1Client, "_request", autospec=True, side_effect=self._request):
+            with self.assertRaises(sqlite3.IntegrityError):
+                self._insert(0, 1)
+            self.assertEqual(self.client.query("SELECT count(*) AS n FROM posts"), [{"n": 0}])
+            self.client.execute("UPDATE archive_rank_state SET mode='off', revision=revision+1")
+            self._insert(0, 1)
+            self.assertEqual(self.client.query("SELECT count(*) AS n FROM posts"), [{"n": 1}])

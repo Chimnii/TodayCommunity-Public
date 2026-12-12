@@ -132,6 +132,7 @@ const DEFAULT_STATE = Object.freeze({
   page: 1,
   pageSize: 30,
   cursor: "",
+  rankJump: false,
 });
 const VALID_SORTS = new Set(["created_at", "first_published_at", "upvotes", "comments"]);
 const VALID_PAGE_SIZES = new Set([20, 30, 50, 100]);
@@ -421,6 +422,7 @@ async function fetchArchivePage(controller, bypassCache) {
       const failure = await response.json().catch(() => ({}));
       throw Object.assign(new Error(failure.error || `HTTP ${response.status}`), {
         inputError: response.status === 400,
+        code: failure.code,
       });
     }
     const payload = await response.json();
@@ -476,7 +478,8 @@ async function loadArchive() {
 
   const controller = new AbortController();
   state.activeRequest = controller;
-  const bypassCache = archiveCacheBypassActive();
+  const rankJump = state.rankJump && state.page > QUICK_PAGE_COUNT && !state.cursor && !filteredArchiveRequest();
+  const bypassCache = archiveCacheBypassActive() || state.page === Number.MAX_SAFE_INTEGER;
   const bootstrap = consumeArchiveBootstrap(bypassCache);
   if (bootstrap && !bootstrap.fresh) archiveBootstrapSnapshot = bootstrap;
   // A displayed snapshot is not a fresh cache entry: always revalidate it.
@@ -526,6 +529,9 @@ async function loadArchive() {
 
     const currentPage = normalizePositiveNumber(payload.pagination?.page, state.page);
     if (currentPage !== state.page) {
+      if (state.page === Number.MAX_SAFE_INTEGER && payload.pagination?.rank_jump) {
+        state.rankJump = currentPage > QUICK_PAGE_COUNT;
+      }
       state.page = currentPage;
       syncStateToUrl();
     }
@@ -541,10 +547,11 @@ async function loadArchive() {
     }
 
     const fallback = window.__TODAY_COMMUNITY_ARCHIVE__;
-    if (snapshot && !error.inputError && !archiveCacheBypassActive()) {
+    if (!rankJump && snapshot && !error.inputError && !archiveCacheBypassActive()) {
       state.archive = withArchiveCatalog(snapshot.payload);
       state.dataSource = "stale";
-    } else if (state.target !== FAVORITES_TARGET && !error.inputError && fallback && (!fallback.target || fallback.target === state.target)) {
+    } else if (!rankJump && state.target !== FAVORITES_TARGET && !error.inputError
+        && fallback && (!fallback.target || fallback.target === state.target)) {
       state.archive = withArchiveCatalog(fallback);
       state.dataSource = "fallback";
     } else {
@@ -557,8 +564,10 @@ async function loadArchive() {
         summary: { total_posts: 0, filtered_posts: 0, recent_runs: 0 },
         runs: [],
         posts: [],
-        error: error.inputError || state.target === FAVORITES_TARGET ? error.message : "라이브 데이터와 로컬 스냅샷을 모두 읽지 못했습니다.",
+        error: error.code === "rank_jump_unavailable" || error.inputError || state.target === FAVORITES_TARGET
+          ? error.message : rankJump ? "페이지를 불러오지 못했습니다." : "라이브 데이터와 로컬 스냅샷을 모두 읽지 못했습니다.",
         input_error: Boolean(error.inputError),
+        rank_jump_error: rankJump,
       };
       state.dataSource = "unavailable";
     }
@@ -592,6 +601,7 @@ function buildApiUrl({ page = state.page, cursor = state.cursor } = {}) {
   if (cursor) {
     params.set("cursor", cursor);
   }
+  if (state.rankJump && !cursor && page > QUICK_PAGE_COUNT && !filteredArchiveRequest()) params.set("jump", "1");
   if (canUseArchiveFilter()) {
     for (const archiveKey of [...state.excludedArchiveKeys].sort()) {
       params.append("exclude_archive", archiveKey);
@@ -706,9 +716,6 @@ function normalizeContentState() {
   }
   if (isMixedArchive()) {
     state.topicId = 0;
-    if (!hasActivePostFilters()) {
-      state.cursor = "";
-    }
     return;
   }
   if (!isArticleArchive()) {
@@ -718,9 +725,6 @@ function normalizeContentState() {
   state.minComments = 0;
   state.sortBy = defaultSortForTarget();
   state.topicId = 0;
-  if (state.target !== AI_PRACTICE_TARGET && !hasActivePostFilters()) {
-    state.cursor = "";
-  }
 }
 
 function applyContentKindMode() {
@@ -1232,7 +1236,7 @@ function getLocalViewModel() {
     : totalPages === 0
       ? 1
       : Math.min(state.page, totalPages);
-  if (safePage !== state.page) {
+  if (safePage !== state.page && !state.archive?.rank_jump_error) {
     state.page = safePage;
     syncStateToUrl();
   }
@@ -1346,6 +1350,7 @@ function normalizePagination(rawPagination, filteredPosts, visibleCount) {
     next_cursor: mode === "sequential"
       ? String(rawPagination?.next_cursor || "")
       : "",
+    ...(rawPagination?.rank_jump === true ? { rank_jump: true } : {}),
     ...(rawPagination?.bounded_scan ? {
       bounded_scan: true,
       last_page: normalizeNonNegativeNumber(rawPagination.last_page, 0),
@@ -1667,6 +1672,16 @@ function renderPosts(posts) {
 
   if (state.dataSource === "unavailable") {
     reserveBoardRows(3);
+    if (state.archive?.rank_jump_error) {
+      renderBoardState(state.archive.error, "처음 페이지", () => goToPage(1));
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "button button-secondary";
+      retry.textContent = "다시 시도";
+      retry.addEventListener("click", () => loadArchive());
+      elements.posts.querySelector(".board-state-content").append(retry);
+      return;
+    }
     renderBoardState(state.archive?.error || "목록을 불러오지 못했습니다.",
       state.archive?.input_error ? "필터 초기화" : "다시 시도",
       state.archive?.input_error ? resetFilters : loadArchive);
@@ -2641,6 +2656,12 @@ function renderResultStatus(view) {
     ? String(state.archive?.selected_topic?.label || "").trim()
     : "";
 
+  if (view.pagination.rank_jump) {
+    elements.resultCount.textContent = `저장된 글 ${total}개`;
+    elements.rangeSummary.textContent = `${numberFormatter.format(view.pagination.page)} / ${numberFormatter.format(view.pagination.last_page)}페이지`;
+    return;
+  }
+
   if (view.pagination.bounded_scan) {
     elements.resultCount.textContent = hasActivePostFilters()
       ? `조건에 맞는 글 · 전체 저장 글 ${total}개`
@@ -2758,18 +2779,28 @@ function renderSequentialPagination(pagination) {
     pageList.append(createPageButton("처음", 1, "pagination-first"));
   }
   pageList.append(previous);
+  const ranked = pagination.rank_jump && pagination.last_page > QUICK_PAGE_COUNT + 1;
   const quickCount = pagination.quick_page_count ?? Math.min(QUICK_PAGE_COUNT,
     quickPageCursors.endPage ?? (pagination.has_next ? QUICK_PAGE_COUNT : pagination.page));
-  for (let page = 1; page <= quickCount; page += 1) {
-    const button = createPageButton(String(page), page, "pagination-page");
+  const start = ranked ? Math.max(1, pagination.page - PAGE_WINDOW_RADIUS) : 1;
+  const end = ranked ? Math.min(pagination.last_page, pagination.page + PAGE_WINDOW_RADIUS) : quickCount;
+  for (let page = start; page <= end; page += 1) {
+    const jump = ranked && page > QUICK_PAGE_COUNT;
+    const button = createPageButton(String(page), page, "pagination-page", jump);
     button.setAttribute("aria-label", `${page}페이지${page === pagination.page ? ", 현재 페이지" : "로 이동"}`);
     if (page === pagination.page) button.setAttribute("aria-current", "page");
     pageList.append(button);
   }
-  if (pagination.page > quickCount) pageList.append(current);
+  if (pagination.page > end) pageList.append(current);
   pageList.append(next);
   if (pagination.last_page > 1) {
-    pageList.append(createPageButton("마지막", pagination.last_page, "pagination-last"));
+    // The cached last page can become an interior page after a collection.
+    // Ask for the server-clamped end and replace the URL with its actual page.
+    pageList.append(createPageButton("마지막", Number.MAX_SAFE_INTEGER, "pagination-last"));
+  }
+  if (ranked) {
+    pageList.classList.add("pagination-ranked");
+    elements.pagination.append(createPageJumpForm(pagination.page, pagination.last_page, true));
   }
   elements.pagination.append(pageList);
 }
@@ -2811,12 +2842,14 @@ function restoreArchiveTabFocus() {
   selectedTab?.focus({ preventScroll: true });
 }
 
-function createPageButton(label, page, className) {
+function createPageButton(label, page, className, jump = false) {
   const button = document.createElement("button");
   button.className = `pagination-button ${className}`;
   button.type = "button";
   button.textContent = label;
-  button.addEventListener("click", () => goToPage(page));
+  button.addEventListener("click", () => {
+    if (button.getAttribute("aria-current") !== "page") goToPage(page, jump);
+  });
   return button;
 }
 
@@ -2835,7 +2868,7 @@ function createCursorPageButton(label, cursor, page, className) {
   return button;
 }
 
-function createPageJumpForm(currentPage, totalPages) {
+function createPageJumpForm(currentPage, totalPages, useRank = false) {
   const form = document.createElement("form");
   form.className = "pagination-jump";
   form.noValidate = true;
@@ -2848,6 +2881,7 @@ function createPageJumpForm(currentPage, totalPages) {
   input.type = "number";
   input.inputMode = "numeric";
   input.autocomplete = "off";
+  input.addEventListener("focus", () => input.select());
   input.min = "1";
   input.max = String(totalPages);
   input.step = "1";
@@ -2882,12 +2916,12 @@ function createPageJumpForm(currentPage, totalPages) {
     }
 
     input.setCustomValidity("");
-    if (page === currentPage) {
+    if (page === currentPage && !(useRank && state.cursor && page > QUICK_PAGE_COUNT && page < totalPages)) {
       input.focus();
       return;
     }
 
-    goToPage(page);
+    goToPage(page, useRank && page > QUICK_PAGE_COUNT);
   });
 
   form.append(input, submit);
@@ -2938,9 +2972,10 @@ function parsePageJump(value, totalPages) {
   return Number.isSafeInteger(page) && page >= 1 && page <= totalPages ? page : null;
 }
 
-function goToPage(page) {
+function goToPage(page, rankJump = false) {
   state.page = Math.max(1, page);
   state.cursor = "";
+  state.rankJump = rankJump;
   state.focusPageContentAfterLoad = true;
   syncStateToUrl({ replace: false });
   loadArchive();
@@ -2949,6 +2984,7 @@ function goToPage(page) {
 
 function goToCursor(cursor, page) {
   state.cursor = String(cursor || "");
+  state.rankJump = false;
   state.page = Math.max(1, page);
   state.focusPageContentAfterLoad = true;
   syncStateToUrl({ replace: false });
@@ -3675,6 +3711,7 @@ function hydrateStateFromUrl() {
   state.page = normalizePositiveNumber(params.get("page"), 1);
   state.pageSize = VALID_PAGE_SIZES.has(pageSize) ? pageSize : DEFAULT_STATE.pageSize;
   state.cursor = String(params.get("cursor") || "").trim().slice(0, 8192);
+  state.rankJump = params.get("jump") === "1" && !state.cursor;
   normalizeContentState();
   updatePageMetadata();
 }
@@ -3693,6 +3730,7 @@ function syncStateToUrl({ replace = true } = {}) {
     page: state.page === 1 ? null : state.page,
     page_size: state.pageSize === DEFAULT_STATE.pageSize ? null : state.pageSize,
     cursor: state.cursor || null,
+    jump: state.rankJump && state.page > QUICK_PAGE_COUNT && !state.cursor ? "1" : null,
   };
 
   for (const [key, value] of Object.entries(values)) {

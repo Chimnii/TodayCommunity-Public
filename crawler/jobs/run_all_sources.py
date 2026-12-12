@@ -383,6 +383,10 @@ def main() -> None:
         )
 
     result = run_all_targets(mode=args.mode, client=client)
+    from crawler.archive_rank import finish_rank_maintenance
+    maintenance = finish_rank_maintenance(client)
+    if maintenance is not None:
+        result["archive_rank_maintenance"] = maintenance
     from crawler.collection_health import publish_health
     publish_health(result, "dc")
     print(json.dumps(result, ensure_ascii=False, indent=2))

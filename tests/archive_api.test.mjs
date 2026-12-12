@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
-import { Buffer } from "node:buffer";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-
-const archiveSource = await readFile(new URL("../functions/api/archive.js", import.meta.url), "utf8");
-const archiveModule = await import(
-  `data:text/javascript;base64,${Buffer.from(archiveSource).toString("base64")}`
-);
-const { onRequestGet } = archiveModule;
+import { onRequestGet } from "../functions/api/archive.js";
 
 const EMPTY_LATEST_TOPIC = {
   payload_json: JSON.stringify({

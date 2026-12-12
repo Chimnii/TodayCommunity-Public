@@ -31,6 +31,7 @@ concurrency:
 # Override inherited runner settings; limits require a separate policy decision.
 env:
   TC_D1_RUN_BUDGET_ENABLED: "0"
+  TC_ARCHIVE_RANK_MAINTENANCE: "1"
   TC_D1_DAILY_GATE_ENABLED: "0"
 
 jobs:

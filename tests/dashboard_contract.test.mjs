@@ -301,7 +301,7 @@ test("switches archive targets and pages with history-aware URLs", () => {
   assert.match(app, /syncStateToUrl\(\{ replace: false \}\)/);
   assert.match(
     app,
-    /function goToPage\(page\) \{[\s\S]*?syncStateToUrl\(\{ replace: false \}\);[\s\S]*?loadArchive\(\);/
+    /function goToPage\(page, rankJump = false\) \{[\s\S]*?syncStateToUrl\(\{ replace: false \}\);[\s\S]*?loadArchive\(\);/
   );
   assert.match(app, /function syncStateToUrl\(\{ replace = true \} = \{\}\)/);
   assert.match(app, /window\.history\[method\]\(null, "", url\)/);

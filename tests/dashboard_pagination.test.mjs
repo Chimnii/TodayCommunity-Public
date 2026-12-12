@@ -90,10 +90,41 @@ function archiveRequestHarness({ storage, fetchImpl, bootstrap, now = () => 1000
     syncStateToUrl = () => {};
     writeStateToControls = () => {};
     renderArchiveTabs = () => {};
-    globalThis.archiveReview = {state, loadArchive, selectArchive, resetFilters, markArchiveChanged, archiveCacheBypassActive};
+    globalThis.archiveReview = {state, loadArchive, selectArchive, resetFilters, markArchiveChanged, archiveCacheBypassActive,
+      normalizeContentState, buildApiUrl};
   `, runtime);
   return { ...runtime.archiveReview, calls, urls, events, successfulResponse };
 }
+
+test("explicit deep page requests allow shared metadata and continuation keeps its cursor on the all tab", async () => {
+  const harness = archiveRequestHarness({ fetchImpl: async () => ({
+    ok: true,
+    json: async () => ({ target: "all", posts: [], pagination: { page: 500 } }),
+  }) });
+  Object.assign(harness.state, { target: "all", page: 500, rankJump: true });
+  await harness.loadArchive();
+  assert.equal(new URL(harness.urls[0], "https://fixture.invalid").searchParams.get("jump"), "1");
+  assert.equal(harness.calls[0].cache, "default");
+  Object.assign(harness.state, { cursor: "continuation", page: 501, rankJump: false });
+  harness.normalizeContentState();
+  const url = new URL(harness.buildApiUrl(), "https://fixture.invalid");
+  assert.equal(url.searchParams.get("cursor"), "continuation");
+  assert.equal(url.searchParams.has("jump"), false);
+});
+
+test("last-page navigation resolves the live end and saves a durable numbered URL", async () => {
+  const harness = archiveRequestHarness({ fetchImpl: async () => ({
+    ok: true,
+    json: async () => ({ target: "all", posts: [], pagination: { page: 1702, rank_jump: true } }),
+  }) });
+  Object.assign(harness.state, { target: "all", page: Number.MAX_SAFE_INTEGER });
+  await harness.loadArchive();
+  assert.equal(harness.calls[0].cache, "no-store");
+  assert.equal(harness.state.page, 1702);
+  const url = new URL(harness.buildApiUrl(), "https://fixture.invalid");
+  assert.equal(url.searchParams.get("page"), "1702");
+  assert.equal(url.searchParams.get("jump"), "1");
+});
 
 function publicBootstrap(overrides = {}) {
   return {

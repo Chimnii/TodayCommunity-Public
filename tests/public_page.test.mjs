@@ -3,11 +3,10 @@ import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { onRequestGet as loadArchive } from "../functions/api/archive.js";
 
 const pageSource = await readFile(new URL("../functions/_public-page.js", import.meta.url), "utf8");
 const template = await readFile(new URL("../dashboard/index.html", import.meta.url), "utf8");
-const archiveSource = await readFile(new URL("../functions/api/archive.js", import.meta.url), "utf8");
-const { onRequestGet: loadArchive } = await import(`data:text/javascript;base64,${Buffer.from(archiveSource).toString("base64")}`);
 const { publicPageState } = await import(`data:text/javascript;base64,${Buffer.from(pageSource).toString("base64")}`);
 const literalAiPost = {
   title: 'h_<hex10> " onmouseover="bad() <script>bad()</script>',

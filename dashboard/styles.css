@@ -2204,3 +2204,45 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
     transform: none;
   }
 }
+
+.pagination-ranked .pagination-button {
+  white-space: nowrap;
+}
+
+.pagination-jump-input {
+  appearance: textfield;
+}
+
+.pagination-jump-input::-webkit-inner-spin-button,
+.pagination-jump-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+@media (max-width: 1010px) {
+  .pagination-ranked {
+    display: grid;
+    grid-template-columns: repeat(28, minmax(0, 1fr));
+    grid-auto-flow: row;
+    width: 100%;
+    max-width: 400px;
+  }
+
+  .pagination-ranked .pagination-button {
+    min-width: 0;
+    padding-inline: 1px;
+  }
+
+  .pagination-ranked .pagination-first,
+  .pagination-ranked .pagination-previous,
+  .pagination-ranked .pagination-next,
+  .pagination-ranked .pagination-last {
+    grid-row: 2;
+  }
+
+  .pagination-ranked .pagination-page { grid-column: span 4; }
+  .pagination-ranked .pagination-first { grid-column: 1 / 8; }
+  .pagination-ranked .pagination-previous { grid-column: 8 / 15; }
+  .pagination-ranked .pagination-next { grid-column: 15 / 22; }
+  .pagination-ranked .pagination-last { grid-column: 22 / 29; }
+}

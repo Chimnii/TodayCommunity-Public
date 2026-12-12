@@ -4,8 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { publicationClock, seedAiInclude } from "./helpers/ai-first-publication.mjs";
 
-const source = await readFile(new URL("../functions/api/archive.js", import.meta.url), "utf8");
-const { onRequestGet } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+import { onRequestGet } from "../functions/api/archive.js";
 const schema = await readFile(new URL("../cloudflare/schema.sql", import.meta.url), "utf8");
 
 function fixture(count = 1200) {
