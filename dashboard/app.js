@@ -3146,6 +3146,12 @@ function restoreArchiveTabFocus() {
   }
 
   state.focusArchiveTabAfterLoad = false;
+  // After switching from deep in a list, show the new board from its
+  // heading. A switch at the top should leave the masthead in view.
+  const navigation = elements.archiveTabs.parentElement;
+  if (elements.archiveTitle.getBoundingClientRect().top < navigation.getBoundingClientRect().bottom) {
+    elements.archiveTitle.scrollIntoView({ block: "start" });
+  }
   const selectedTab = elements.archiveTabs.querySelector('[role="tab"][aria-selected="true"]');
   selectedTab?.focus({ preventScroll: true });
 }

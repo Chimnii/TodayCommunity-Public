@@ -351,11 +351,28 @@ a {
 }
 
 .archive-navigation {
+  position: relative;
   margin-top: var(--space-5);
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   border-bottom: 1px solid var(--color-border-strong);
   scrollbar-width: thin;
+}
+
+/* Keep the other boards within reach through a long list. Short landscape
+   screens use the whole height for reading. Leave room for a tab scrollbar,
+   larger text and focus rings above a keyboard or page navigation target. */
+@media (min-height: 560px) {
+  html:has(#archive-tabs) {
+    --archive-tab-clearance: max(56px, calc(1.6 * var(--text-sm) + 36px));
+    scroll-padding-top: var(--archive-tab-clearance);
+  }
+  .archive-navigation {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--color-canvas);
+  }
 }
 
 .archive-tabs {
@@ -518,7 +535,7 @@ a {
 
 .topic-panel {
   position: sticky;
-  top: var(--space-4);
+  top: var(--archive-tab-clearance, var(--space-4));
   overflow: hidden;
   border: 1px solid var(--color-border);
   border-top-color: var(--color-border-strong);

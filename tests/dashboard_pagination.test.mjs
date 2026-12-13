@@ -6,6 +6,28 @@ import { dashboardAppSource as appWithoutInitialization } from "./dashboard_app_
 
 const appUrl = new URL("../dashboard/app.js", import.meta.url);
 
+test("a board switch from below the tabs reveals the heading exactly once and keeps tab focus", () => {
+  for (const [top, expected] of [[141, []], [41, []], [33, ["start"]], [-462, ["start"]]]) {
+    const scrolled = [];
+    const focused = [];
+    const nodes = {
+      "#archive-title": {
+        getBoundingClientRect: () => ({ top }),
+        scrollIntoView: options => scrolled.push(options.block),
+      },
+      "#archive-tabs": {
+        parentElement: { getBoundingClientRect: () => ({ bottom: 41 }) },
+        querySelector: () => ({ focus: options => focused.push(options.preventScroll) }),
+      },
+    };
+    const env = { document: { querySelector: selector => nodes[selector] || {} } };
+    vm.runInNewContext(appWithoutInitialization +
+      "\nstate.focusArchiveTabAfterLoad = true; restoreArchiveTabFocus(); restoreArchiveTabFocus();", env);
+    assert.deepEqual(scrolled, expected);
+    assert.deepEqual(focused, [true]);
+  }
+});
+
 test("dashboard applies link exclusions before the first all-page query without forwarding them to analytics", async () => {
   for (const [auth, included, status, expected] of [
     ["authenticated", true, 200, "game-news"], ["authenticated", false, 200, "ai-practice"],
