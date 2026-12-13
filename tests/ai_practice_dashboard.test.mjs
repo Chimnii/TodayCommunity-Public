@@ -49,7 +49,7 @@ function harness(fetchImpl = async () => { throw new Error("Unexpected request")
   vm.runInContext(`${source}
     globalThis.review = { state, elements, createTitleCell, createAiPracticeSummary, createSubjectCell,
       createFeedbackCell, applyContentKindMode, normalizeContentState, getLocalViewModel,
-      renderSubjectOptions, renderPosts, articlePublicationDate, hydrateStateFromUrl,
+      renderSubjectOptions, renderPosts, articlePublicationDate, formatPostDate, formatDateTime, hydrateStateFromUrl,
       getAvailableArchives, getArticleSourceLabel, bindAiCriteriaEvents, openAiCriteriaDialog,
       closeAiCriteriaDialog, renderPreferenceDocument, savePreferenceDocument, refreshHiddenItems,
       buildApiUrl, syncStateToUrl };
@@ -60,6 +60,22 @@ function harness(fetchImpl = async () => { throw new Error("Unexpected request")
   api.bindAiCriteriaEvents();
   return { ...api, document, window, nodes };
 }
+
+test("community dates and last updates use the same Seoul day as the server and date filter", () => {
+  const h = harness();
+  const rollover = "2026-12-31T15:00:00Z";
+  assert.equal(h.formatPostDate("2026-12-31T14:59:59Z"), "26.12.31");
+  assert.equal(h.formatPostDate(rollover), "27.01.01");
+  assert.equal(h.formatDateTime(rollover), new Intl.DateTimeFormat("ko-KR", {
+    timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+  }).format(new Date(rollover)));
+  assert.equal(h.articlePublicationDate({ created_at: rollover, created_at_basis: "source" }), "27.01.01");
+  assert.equal(h.articlePublicationDate({ created_at: rollover, created_at_basis: "source", created_at_precision: "date", created_at_raw: "2026-12-31" }), "26.12.31");
+  for (const unavailable of [undefined, null, "", "invalid"]) {
+    assert.equal(h.formatPostDate(unavailable), "기록 없음");
+    assert.equal(h.formatDateTime(unavailable), "기록 없음");
+  }
+});
 
 const sample = {
   post_id: 7, archive_key: "ai-practice", source_key: "ai-practice-hermes",

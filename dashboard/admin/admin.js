@@ -109,6 +109,7 @@ function formatDate(value) {
     return "알 수 없음";
   }
   return new Intl.DateTimeFormat("ko-KR", {
+    timeZone: "Asia/Seoul",
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
@@ -480,7 +481,7 @@ async function loadOperations() {
     const report = await requestJson("/api/operations");
     if (epoch !== aiRules.epoch || !aiRules.active) return;
     renderOperations(report);
-    setStatus(elements.operationsStatus, `${formatDate(report.as_of)} 기준`);
+    setStatus(elements.operationsStatus, `${formatDate(report.as_of)} 기준 · 시각은 한국시간, 사용량 기준일은 UTC`);
   } catch (error) {
     if (epoch !== aiRules.epoch) return;
     if (error instanceof ApiError && error.status === 401) {

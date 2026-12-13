@@ -327,6 +327,7 @@ const elements = {
 
 const numberFormatter = new Intl.NumberFormat("ko-KR");
 const dateTimeFormatter = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul",
   month: "numeric",
   day: "numeric",
   hour: "2-digit",
@@ -2697,7 +2698,7 @@ function createTitleCell(post, summaryId = "") {
   return cell;
 }
 
-const articleDateFormatter = new Intl.DateTimeFormat("sv-SE", {
+const postDateFormatter = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Seoul", year: "2-digit", month: "2-digit", day: "2-digit",
 });
 
@@ -2708,7 +2709,7 @@ function articlePublicationDate(post) {
       || /^\d{4}-\d{2}-\d{2}/.exec(String(post.created_at));
     if (rawDate) return rawDate[0].slice(2).replaceAll("-", ".");
   }
-  return articleDateFormatter.format(new Date(post.created_at)).replaceAll("-", ".");
+  return formatPostDate(post.created_at);
 }
 
 function isGitHubIssue(post) {
@@ -3663,7 +3664,7 @@ async function openAiCriteriaDialog() {
       throw new Error("선정 기준 응답을 확인할 수 없습니다.");
     }
     elements.aiCriteriaDocument.textContent = criteria.content;
-    elements.aiCriteriaMeta.textContent = `수정 ${updatedAt.toLocaleString("ko-KR")} · 버전 ${numberFormatter.format(criteria.revision)}`;
+    elements.aiCriteriaMeta.textContent = `수정 ${updatedAt.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} · 버전 ${numberFormatter.format(criteria.revision)}`;
     elements.aiCriteriaStatus.textContent = "";
   } catch (error) {
     if (!isCurrent()) return;
@@ -4164,19 +4165,12 @@ function getSafeHttpUrl(value) {
 
 function formatPostDate(value) {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return String(value || "-");
-  }
-
-  const year = String(date.getFullYear()).slice(-2);
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}.${month}.${day}`;
+  return value && Number.isFinite(date.getTime()) ? postDateFormatter.format(date).replaceAll("-", ".") : "기록 없음";
 }
 
 function formatDateTime(value) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "기록 없음" : dateTimeFormatter.format(date);
+  return value && Number.isFinite(date.getTime()) ? dateTimeFormatter.format(date) : "기록 없음";
 }
 
 function findLatestSeenAt(posts) {
