@@ -67,7 +67,7 @@ export default {
           eligible_post_count: 1800, analyzed_post_count: 1500,
           topics: request.headers.has("x-test-empty-topics") ? [] : [
             {topic_id: 17, label: '모델 비교 <img src=x onerror="bad()"> & 활용', post_count: 1234,
-              representative_posts: [{post_id: 1234, title: '근거 <script>bad()</script>', post_url: 'https://example.com/topic?a=1&b=2'}]},
+              representative_posts: [{title: '근거 <script>bad()</script>', post_url: 'https://example.com/topic?a=1&b=2'}]},
             {topic_id: 18, label: "AI 도구", post_count: -2,
               representative_posts: [{title: 'invalid source', post_url: 'javascript:bad()'}, {title: 'missing URL'}]},
             {topic_id: '19" onclick="bad()', label: "invalid identifier", post_count: 9},
@@ -180,7 +180,7 @@ test("initial community HTML includes escaped topic names and counts from the sa
   const { response, html } = await page();
   assert.equal(response.headers.get("x-test-api-calls"), "1");
   assert.match(html, /<aside[^>]+id="topic-panel"[^>]*>/);
-  assert.match(html, /class="topic-source"[^>]*data-open-post="1234"/);
+  assert.doesNotMatch(html, /data-open-post|data-reading/);
   assert.doesNotMatch(html.match(/<aside[^>]+id="topic-panel"[^>]*>/)[0], /hidden/);
   assert.equal((html.match(/class="topic-entry"/g) || []).length, 2);
   assert.match(html, /data-topic-id="17" aria-pressed="false"/);

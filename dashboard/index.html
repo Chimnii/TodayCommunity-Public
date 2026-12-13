@@ -39,10 +39,9 @@
     <a class="skip-link" href="#archive-board">게시글 목록으로 건너뛰기</a>
 
     <main class="page-shell">
-      <header class="masthead" id="archive-intro">
+      <header class="masthead">
         <div class="masthead-copy">
           <div class="masthead-brand"><a class="masthead-home" href="/">오늘의 커뮤니티</a></div>
-          <button type="button" class="button button-secondary" id="intro-toggle" aria-controls="source-description" aria-expanded="false" hidden>안내 펼치기</button>
           <p id="source-description">
             디시인사이드 특이점이 온다 갤러리 (특갤) 실시간 인기글 모음.<br />
             <span>추천·댓글 반응과 말머리로 후보를 찾고, 일반 글에서도 AI 소식과 사용 경험을 찾아 본문을 검토합니다. <a class="selection-guide-link" href="/about#singularity-selection">선별 기준</a></span>
@@ -52,15 +51,7 @@
         <div class="masthead-tools" data-nosnippet>
           <div class="archive-summary" id="summary" aria-live="polite">
             <span><strong id="summary-total">-</strong>개 저장</span>
-            <span class="summary-clock">최근 갱신 <strong id="summary-latest">확인 중</strong><button
-                type="button" id="refresh-list" aria-label="현재 목록 새로고침" title="현재 목록 새로고침" hidden>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true">
-                  <path class="refresh-arrow" d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>
-                  <path class="refresh-check" d="m5 12 4 4L19 6"/>
-                </svg>
-              </button>
-              <span id="refresh-note" class="visually-hidden"></span>
-            </span>
+            <span>최근 갱신 <strong id="summary-latest">확인 중</strong></span>
           </div>
           <button
             class="button button-secondary"
@@ -79,8 +70,6 @@
         <div class="archive-tabs" id="archive-tabs" role="tablist" aria-label="아카이브 목록">
           <a
             class="archive-tab"
-            aria-label="특이점이 온다 갤"
-            data-short="특갤"
             role="tab"
             aria-selected="true"
             aria-controls="archive-board"
@@ -88,8 +77,6 @@
           >특이점이 온다 갤</a>
           <a
             class="archive-tab"
-            aria-label="AI 활용 갤"
-            data-short="에활갤"
             role="tab"
             aria-selected="false"
             aria-controls="archive-board"
@@ -98,8 +85,6 @@
           >AI 활용 갤</a>
           <a
             class="archive-tab"
-            aria-label="Bayern Munich"
-            data-short="뮌헨"
             role="tab"
             aria-selected="false"
             aria-controls="archive-board"
@@ -108,8 +93,6 @@
           >Bayern Munich</a>
           <a
             class="archive-tab"
-            aria-label="게임 뉴스"
-            data-short="게임"
             role="tab"
             aria-selected="false"
             aria-controls="archive-board"
@@ -118,8 +101,6 @@
           >게임 뉴스</a>
           <a
             class="archive-tab"
-            aria-label="AI 실전"
-            data-short="AI 실전"
             role="tab"
             aria-selected="false"
             aria-controls="archive-board"
@@ -153,24 +134,8 @@
                   <path d="M14 3h7v7M21 3l-11 11M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" />
                 </svg>
               </a>
-              <button id="added-order" type="button" aria-pressed="false" hidden
-                title="작성일과 관계없이 최근 추가된 글부터 보기">
-                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none"
-                  stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="8" cy="8" r="6.25" /><path d="M8 4.3V8l2.7 1.6" />
-                </svg>
-                추가순
-              </button>
-              <select id="ai-material" aria-label="AI 실전 자료 유형" hidden>
-                <option value="">전체 자료</option>
-                <option value="experience">활용 경험</option>
-                <option value="reference">참고자료</option>
-                <option value="no-issues">GitHub 이슈 제외</option>
-              </select>
             </div>
             <p id="result-count" aria-live="polite">목록을 불러오는 중입니다.</p>
-            <button id="period-chip" type="button" title="기간 해제" data-nosnippet hidden></button>
-            <p id="reading-summary" aria-live="polite" title="지난 방문 이후 이 페이지에 새로 수집된 글" data-nosnippet hidden></p>
           </div>
           <div class="game-news-tools" id="game-news-tools" hidden>
             <button
@@ -213,7 +178,7 @@
                 aria-controls="filter-form"
                 aria-expanded="false"
               >
-                <span id="filter-toggle-label">검색·필터</span>
+                <span>검색·필터</span>
                 <span class="filter-toggle-state">펼치기</span>
               </button>
 
@@ -264,7 +229,6 @@
                   <select id="sort-select" name="sort">
                     <option value="first_published_at" hidden disabled>새로 추가된 순</option>
                     <option value="created_at">최신순</option>
-                    <option value="added">추가순</option>
                     <option value="upvotes">추천순</option>
                     <option value="comments">댓글순</option>
                   </select>
@@ -287,26 +251,6 @@
                 >
                   초기화
                 </button>
-
-                <div class="archive-period" role="group" aria-label="기간 검색">
-                  <div id="period-presets" role="group" aria-label="오늘을 포함한 기간 바로 적용">
-                    <button class="button button-secondary" type="button" data-days="1">오늘</button>
-                    <button class="button button-secondary" type="button" data-days="7">최근 7일</button>
-                    <button class="button button-secondary" type="button" data-days="30">최근 30일</button>
-                  </div>
-                  <label class="filter-control">
-                    <span>시작일</span>
-                    <input id="period-from" type="date" min="1000-01-01" max="9999-12-31" aria-describedby="period-hint period-error" />
-                  </label>
-                  <label class="filter-control">
-                    <span>종료일</span>
-                    <input id="period-to" type="date" min="1000-01-01" max="9999-12-31" aria-describedby="period-hint period-error" />
-                  </label>
-                  <button class="button button-primary" type="button" id="period-apply">기간 적용</button>
-                  <button class="button button-secondary" type="button" id="period-clear">기간 해제</button>
-                  <span id="period-hint"></span>
-                  <span id="period-error" role="alert"></span>
-                </div>
 
                 <fieldset class="archive-filter" id="archive-filter" hidden>
                   <legend>표시할 탭</legend>
@@ -387,7 +331,7 @@
               </div>
 
               <footer class="board-footer">
-                <p id="range-summary" aria-live="polite">표시 범위를 계산하는 중입니다.</p>
+                <p id="range-summary">표시 범위를 계산하는 중입니다.</p>
                 <nav class="pagination" id="pagination" aria-label="게시글 페이지"></nav>
               </footer>
             </div>
@@ -400,7 +344,6 @@
                 class="topic-panel-toggle"
                 id="topic-panel-toggle"
                 type="button"
-                aria-labelledby="topic-panel-title topic-panel-toggle-state"
                 aria-controls="topic-panel-content"
                 aria-expanded="true"
               >

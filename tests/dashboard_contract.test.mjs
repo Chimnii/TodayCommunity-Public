@@ -21,6 +21,11 @@ const [html, app, css, design, fixtureServer] = await Promise.all([
   readFile(new URL("./dashboard_fixture_server.mjs", import.meta.url), "utf8"),
 ]);
 
+test("plain lists have no reading history, growth indicators or insertion-order controls", () => {
+  assert.doesNotMatch(html + app + css, /data-reading|data-open-post|tc-reading-|reading\.js|data-growth|reading-summary/);
+  assert.doesNotMatch(html + app + css, /추가순|value="added"|sort-added|ai-material|intro-toggle|refresh-list|period-picker/);
+});
+
 test("ships the compact archive surface and hidden collection dialog", () => {
   assert.match(html, /<title>특갤 인기글 모음 \| 오늘의 커뮤니티<\/title>/);
   assert.match(html, /id="archive-board"[\s\S]*role="table"/);

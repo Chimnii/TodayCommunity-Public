@@ -276,9 +276,6 @@ test("defaults to the first 30 globally counted posts and preserves recent runs"
     ]
   );
   assert.equal(body.archive.content_kind, "community");
-  const board = body.archives.find(archive => archive.archive_key === "dcinside-singularity");
-  assert.equal(board.active_post_count, 75);
-  assert.equal(board.stats_version, 7);
   assert.equal(body.archives.some(row => "mutation_token" in row), false);
   assert.equal(
     body.archives.find((archive) => archive.archive_key === "game-news")?.content_kind,
@@ -680,8 +677,7 @@ test("validates well-formed targets against public archives", async () => {
   assert.equal(database.calls[0].method, "all");
   assert.match(database.calls[0].sql, /LEFT JOIN archive_stats AS stats/);
   assert.match(database.calls[0].sql, /archive\.is_public = 1/);
-  assert.match(database.calls[0].sql, /CASE WHEN archive\.archive_key = \?/);
-  assert.deepEqual(database.calls[0].values, ["missing-archive"]);
+  assert.deepEqual(database.calls[0].values, []);
 });
 
 test("rejects the retired Zeus gallery even when its collection source is preserved", async () => {

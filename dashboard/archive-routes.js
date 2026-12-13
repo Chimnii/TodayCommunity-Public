@@ -19,11 +19,10 @@ export function archiveTargetFromUrl(url) {
   return targetsByPath.get(url.pathname.replace(/\/$/, "")) ?? "";
 }
 
-// The period picker and the server's scanned range share a fixed Korean day,
-// even in a browser configured for a different time zone.
+// Use the server's Korean calendar day even in a different browser time zone.
 const KST_OFFSET = 9 * 60 * 60 * 1000;
 
-export function koreanArchiveDate(timestamp) {
+function koreanArchiveDate(timestamp) {
   if (!Number.isFinite(timestamp)) return "";
   const local = new Date(timestamp + KST_OFFSET);
   const year = local.getUTCFullYear();
@@ -42,23 +41,4 @@ export function communityDateLabel(post) {
   const clock = knownTime ? new Date(timestamp + KST_OFFSET).toISOString().slice(11, 16) : "";
   const label = clock ? `${day} ${clock} (한국시간)` : day;
   return `작성일 ${label}`;
-}
-
-// Both dates are inclusive Korean calendar days. Compare UTC prefixes so
-// midnight works for second and millisecond timestamps without a SQL cast.
-export function archivePeriod(params) {
-  const from = params.get("from") || "";
-  const to = params.get("to") || "";
-  if (params.getAll("from").length > 1 || params.getAll("to").length > 1) return false;
-  if (!from && !to) return null;
-  for (const day of [from, to]) {
-    if (!day) continue;
-    if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(day)) return false;
-    const midnight = Date.parse(day + "T00:00:00Z");
-    if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return false;
-  }
-  if (from && to && from > to) return false;
-  const boundary = (day, offset) => day
-    ? new Date(Date.parse(day + "T00:00:00+09:00") + offset).toISOString().slice(0, 19) : "";
-  return { from, to, start: boundary(from, 0), end: boundary(to, 86_400_000) };
 }

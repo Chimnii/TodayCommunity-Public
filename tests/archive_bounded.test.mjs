@@ -45,32 +45,6 @@ async function request(data, params, headers = {}) {
   return { response, body };
 }
 
-test("latest pages verify the newest active arrival even when it is not on screen", async () => {
-  const data = fixture(420);
-  const key = "dcinside-singularity";
-  data.sqlite.exec("UPDATE posts SET created_at='2020-01-01T00:00:00Z' WHERE id=420");
-  for (const params of ["", "target=all", "target=all&exclude_archive=game-news"]) {
-    const { body } = await request(data, params);
-    assert.equal(body.posts[0].post_id, 419);
-    assert.deepEqual(body.summary.arrival_heads, [{ archive_key: key, post_id: 420 }]);
-    assert.doesNotMatch(JSON.stringify(body), /reading_bucket|arrival_groups/);
-  }
-  for (const params of ["page=2", "sort=added", "sort=comments", "q=needle", "target=all&exclude_archive=" + key]) {
-    const { body } = await request(data, params);
-    assert.equal(body.summary.arrival_heads, undefined);
-  }
-  data.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=420");
-  const hidden = (await request(data, "")).body;
-  assert.equal(hidden.summary.arrival_heads, undefined);
-  assert.doesNotMatch(JSON.stringify(hidden), /reading_bucket|arrival_groups/);
-  data.sqlite.exec("UPDATE posts SET status='active' WHERE id=420");
-  data.sqlite.exec("UPDATE archive_arrival_groups SET ids=json_object('1',420) WHERE bucket=1");
-  assert.equal((await request(data, "")).body.summary.arrival_heads, undefined);
-  data.sqlite.exec("UPDATE archive_arrival_groups SET ids=json_object('165',421) WHERE bucket=1");
-  assert.equal((await request(data, "")).body.summary.arrival_heads, undefined);
-  data.sqlite.close();
-});
-
 test("retiring Zeus hides its preserved rows and metadata from direct and combined archives", async () => {
   const data = fixture(3);
   try {
@@ -103,10 +77,9 @@ test("retiring Zeus hides its preserved rows and metadata from direct and combin
 test("real SQL traverses tied keys both ways without gaps or duplicates for every sort", async () => {
   const data = fixture();
   try {
-    for (const sort of ["created_at", "added", "upvotes", "comments"]) {
+    for (const sort of ["created_at", "upvotes", "comments"]) {
       const params = new URLSearchParams({ q: "post", sort, page_size: "30" });
-      const by = sort === "added" ? "id DESC" : `${sort} DESC, ${sort === "created_at" ? "" : "created_at DESC,"} id DESC`;
-      const expected = data.sqlite.prepare(`SELECT external_post_id FROM posts WHERE title='post' ORDER BY ${by}`).all().map((row) => row.external_post_id);
+      const expected = data.sqlite.prepare(`SELECT external_post_id FROM posts WHERE title='post' ORDER BY ${sort} DESC, ${sort === "created_at" ? "" : "created_at DESC,"} id DESC`).all().map((row) => row.external_post_id);
       let page = (await request(data, params)).body;
       const collected = [];
       for (let step = 0; step < 60; step += 1) {
@@ -127,121 +100,6 @@ test("real SQL traverses tied keys both ways without gaps or duplicates for ever
       assert.doesNotMatch(query.sql, /OFFSET/i);
     }
   } finally { data.sqlite.close(); }
-});
-
-test("added order groups initialize without touching posts, follow moves and ignore stale IDs", async t => {
-  const data = fixture(130);
-  t.after(() => data.sqlite.close());
-  const migration = await readFile(new URL("../cloudflare/migrations/033_archive_arrivals.sql", import.meta.url), "utf8");
-  data.sqlite.exec(`DROP TRIGGER archive_arrival_insert; DROP TRIGGER archive_arrival_delete;
-    DROP TRIGGER archive_arrival_move; DROP TABLE archive_arrival_groups;
-    UPDATE posts SET created_at='2021-10-01T00:00:00Z' WHERE id=130;`);
-  const snapshot = data.sqlite.prepare("SELECT * FROM posts ORDER BY id").all();
-  data.sqlite.exec(migration);
-  data.sqlite.exec(migration);
-  assert.deepEqual(data.sqlite.prepare("SELECT * FROM posts ORDER BY id").all(), snapshot);
-  assert.equal((await request(data, "")).body.posts[0].post_id, 129);
-  assert.equal((await request(data, "sort=added")).body.posts[0].post_id, 130);
-  data.sqlite.exec(`DELETE FROM posts WHERE id=129;
-    UPDATE posts SET status='hidden' WHERE id=128;
-    UPDATE posts SET archive_key='game-news',id=4096 WHERE id=130;
-    UPDATE archive_stats SET active_post_count=127 WHERE archive_key='dcinside-singularity';
-    UPDATE archive_stats SET active_post_count=1 WHERE archive_key='game-news';`);
-  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM archive_arrival_groups,json_each(ids)").get().n, 129);
-  assert.equal((await request(data, "target=all&sort=added")).body.posts[0].post_id, 4096);
-  data.sqlite.exec(`INSERT INTO archive_arrival_groups VALUES ('dcinside-singularity',16,'{"0":4096,"1":1}');
-    UPDATE archive_arrival_groups SET ids=json_set(ids,'$."0"',3)
-      WHERE archive_key='dcinside-singularity' AND bucket=0;`);
-  const { body } = await request(data, "target=all&sort=added&exclude_archive=game-news");
-  assert.deepEqual(body.posts.map(p => p.post_id), Array.from({ length: 30 }, (_, i) => 127-i));
-  assert.equal((await request(data, "target=game-news&sort=added")).body.posts[0].post_id, 4096);
-  data.sqlite.exec("DELETE FROM posts WHERE id=4096");
-  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM archive_arrival_groups WHERE archive_key='game-news'").get().n, 0);
-});
-
-test("an underfilled added-order probe is discarded, including rows hidden before the fallback", async t => {
-  const data = fixture(601);
-  t.after(() => data.sqlite.close());
-  data.sqlite.exec("UPDATE posts SET id=id+100000 WHERE id>595");
-  const prepare = data.db.prepare;
-  let probes = 0;
-  data.db.prepare = (sql, values) => {
-    if (!sql.includes("FROM posts NOT INDEXED")) return prepare(sql, values);
-    return { bind(...args) { return { async all() {
-      const partial = await prepare(sql).bind(...args).all();
-      probes++;
-      assert.equal(partial.results.length, 6);
-      data.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=100600");
-      return partial;
-    } }; } };
-  };
-  const { body } = await request(data, "sort=added");
-  assert.equal(probes, 1);
-  assert.equal(body.posts.length, 30);
-  assert.deepEqual(body.posts.slice(0, 6).map(p => p.post_id), [100601, 100599, 100598, 100597, 100596, 595]);
-  assert.ok(body.pagination.next_cursor);
-  assert.equal(data.queries.filter(q => q.sql.includes("archive_arrival_groups")).length, 1);
-});
-
-test("added order opens quick numbers, reverse end and sort-bound continuations without offset", async t => {
-  for (const count of [118, 1219]) {
-    const data = fixture(count);
-    t.after(() => data.sqlite.close());
-    for (const size of [20, 30, 50, 100]) {
-      const last = Math.ceil(count/size);
-      const base = `sort=added&page_size=${size}`;
-      for (const page of new Set([1, 2, Math.min(3, last), Math.min(5, last), last])) {
-        const { body } = await request(data, `${base}&page=${page}`);
-        const start = count-(page-1)*size;
-        assert.deepEqual(body.posts.map(p => p.post_id), Array.from({ length: Math.min(size, start) }, (_, i) => start-i));
-        if (body.pagination.next_cursor) {
-          const params = new URLSearchParams(base);
-          params.set("cursor", body.pagination.next_cursor);
-          const { body: next } = await request(data, params);
-          assert.equal(next.posts[0].post_id, start-size);
-          params.set("sort", "created_at");
-          const response = await onRequestGet({ request: new Request(`https://example.com/api/archive?${params}`), env: { DB: data.db } });
-          assert.equal(response.status, 400);
-        }
-      }
-    }
-    for (const q of data.queries.filter(q => q.sql.includes("archive_arrival_groups"))) {
-      assert.doesNotMatch(q.sql, /OFFSET/iu);
-      assert.ok(q.rows <= 501);
-    }
-  }
-});
-
-test("topic filter joins current ordered slots and legacy assignments by post ID only", async t => {
-  const data = fixture(655);
-  t.after(() => data.sqlite.close());
-  data.sqlite.exec(`PRAGMA foreign_keys=ON;
-    INSERT INTO community_topics(id,archive_key,normalized_label,label,first_seen_at,last_seen_at) VALUES
-      (1,'dcinside-singularity','one','One','now','now'),(2,'dcinside-singularity','two','Two','now','now'),
-      (3,'dcinside-singularity','three','Three','now','now'),(4,'dcinside-agent-stack','four','Four','now','now');
-    INSERT INTO community_post_topics VALUES(651,2,1,'before');
-    INSERT INTO community_post_topic_analyses
-      (post_id,archive_key,input_hash,instruction_version,model_id,analyzed_at,topic_1,topic_2,topic_3)
-      SELECT id,archive_key,lower(hex(zeroblob(32))),'v1','m','after',
-        CASE WHEN id=652 THEN 2 ELSE 1 END, CASE WHEN id=653 THEN 2 END,
-        CASE WHEN id>=654 THEN 2 END FROM posts WHERE id>651;
-    UPDATE posts SET status='hidden' WHERE id=655;`);
-  for (const sort of ["added", "created_at", "comments"]) {
-    const { body } = await request(data, `topic=2&sort=${sort}`);
-    assert.deepEqual(body.posts.map(p => p.post_id).sort(), [651,652,653,654]);
-    const stmt = data.queries.findLast(q => q.sql.includes("WITH candidates"));
-    const plan = data.sqlite.prepare(`EXPLAIN QUERY PLAN ${stmt.sql}`).all(...stmt.values);
-    assert.ok(plan.some(r => /SEARCH analysis USING INTEGER PRIMARY KEY/i.test(r.detail)));
-    assert.ok(plan.some(r => /SEARCH selected_post_topic USING/i.test(r.detail)));
-    assert.ok(plan.every(r => !/SCAN (analysis|selected_post_topic)/i.test(r.detail)));
-  }
-  assert.throws(() => data.sqlite.exec("UPDATE community_post_topic_analyses SET topic_3=topic_1 WHERE post_id=652"));
-  assert.throws(() => data.sqlite.exec("UPDATE community_post_topic_analyses SET topic_3=98 WHERE post_id=652"));
-  const invalid = await onRequestGet({ request: new Request("https://example.com/api/archive?topic=4"), env: { DB: data.db } });
-  assert.equal(invalid.status, 400);
-  data.sqlite.exec("DELETE FROM community_topics WHERE id=2");
-  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM community_topic_assignments WHERE topic_id=2").get().n, 0);
-  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM community_post_topic_analyses").get().n, 4);
 });
 
 test("combined text search merges archive indexes into one shared window", async (t) => {
@@ -268,8 +126,7 @@ test("one filtered seek returns exactly the ordinary Next windows, including ski
   for (const filters of ["q=post", "q=needle", "q=missing", "q=post&sort=upvotes",
     "min_comments=4&sort=comments", "min_comments=2&min_upvotes=5", "min_upvotes=999",
     "q=needle&target=all&exclude_archive=game-news", "q=post&target=all",
-    "q=needle&target=all&sort=upvotes", "q=needle&target=all&sort=comments",
-    "q=needle&target=all&sort=added", "q=missing&sort=added", "min_comments=4&sort=added"]) {
+    "q=needle&target=all&sort=upvotes", "q=needle&target=all&sort=comments"]) {
     for (const size of [20, 100]) {
       const params = new URLSearchParams(`view=list&page_size=${size}&${filters}`);
       const pages = [null];
@@ -459,8 +316,6 @@ test("all archive scans never expose private, hidden, or excluded candidates", a
 test("archive privacy changes after metadata lookup cannot expose posts or cursor boundaries", async (t) => {
   for (const [name, count, params] of [
     ["all filtered", 600, { target: "all", q: "post" }],
-    ["all added", 600, { target: "all", sort: "added" }],
-    ["single added", 600, { sort: "added", q: "post" }],
     ["all unfiltered", 600, { target: "all" }],
     ["single filtered", 600, { q: "post" }],
     ["single numbered", 600, {}],
@@ -472,21 +327,18 @@ test("archive privacy changes after metadata lookup cannot expose posts or curso
       data.db.prepare = (sql) => {
         const statement = originalPrepare(sql);
         if (!sql.includes("COALESCE(stats.stats_version")) return statement;
-        const afterStats = bound => ({
-          ...bound,
-          bind(...args) { return afterStats(bound.bind(...args)); },
+        return {
+          ...statement,
           async all() {
-            const result = await bound.all();
+            const result = await statement.all();
             data.sqlite.exec("UPDATE archives SET is_public=0 WHERE archive_key='dcinside-singularity'");
             return result;
           },
-        });
-        return afterStats(statement);
+        };
       };
       try {
         const page = (await request(data, new URLSearchParams(params))).body;
         assert.equal(page.posts.length, 0);
-        assert.equal(page.summary.arrival_heads, undefined);
         assert.equal(page.pagination.previous_cursor, null);
         assert.equal(page.pagination.next_cursor, null);
         if (page.pagination.mode === "sequential") {
@@ -678,56 +530,6 @@ test("list skips history and duplicate scans, runs stay public and separate from
   } finally { globalThis.caches = original; data.sqlite.close(); }
 });
 
-test("a concurrent newest-cell split keeps old anchors valid and returns the exact numbered page", async () => {
-  const data = fixture(750);
-  const { sqlite } = data;
-  const statements = (await readFile(new URL("../cloudflare/archive_rank_repack.sql", import.meta.url), "utf8"))
-    .split(/^-- next statement\s*$/m).map(sql => sql.replace(/^--[^\r\n]*(?:\r?\n|$)/gm, "").trim());
-  function repack() {
-    const { group_key } = sqlite.prepare("SELECT group_key FROM archive_rank_groups WHERE needs_work=1").get();
-    sqlite.exec("BEGIN");
-    for (const sql of statements) {
-      const stmt = sqlite.prepare(sql);
-      if (sql.includes("?1")) stmt.all({ "?1": group_key });
-      else stmt.all();
-    }
-    sqlite.exec("COMMIT");
-    return group_key;
-  }
-  try {
-    const counts = { ["a" + Buffer.from("dcinside-singularity").toString("hex").toUpperCase()]: 750 };
-    const edge = ["", -9007199254740991];
-    sqlite.prepare("UPDATE archive_rank_state SET mode='public',groups_json=?")
-      .run(JSON.stringify({ g0: [...edge, counts] }));
-    sqlite.prepare("INSERT INTO archive_rank_groups(group_key,cells_json,needs_work) VALUES('g0',?,1)")
-      .run(JSON.stringify({ c0: [...edge, 750, counts] }));
-    sqlite.prepare("INSERT INTO archive_rank_boundaries VALUES(?,?,'g0','c0')").run(...edge);
-    repack();
-    sqlite.exec(`INSERT INTO posts(id,source_key,archive_key,external_post_id,canonical_post_key,title,post_url,
-          created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
-      SELECT id+750,source_key,archive_key,id+750,id+750,title,post_url,created_at,created_at_raw,
-             fetched_at,first_seen_at,last_seen_at,qualifies_by FROM posts WHERE id<=25;
-      UPDATE archive_stats SET active_post_count=775,stats_version=stats_version+1 WHERE archive_key='dcinside-singularity';`);
-    const send = data.db.batch;
-    let split = false;
-    data.db.batch = async items => {
-      if (!split && data.queries.at(-1)?.sql.includes("SELECT cells_json FROM archive_rank_groups")) {
-        const key = repack();
-        assert.equal(sqlite.prepare("SELECT needs_work FROM archive_rank_groups WHERE group_key=?").get(key).needs_work, 0);
-        split = true;
-      }
-      return send(items);
-    };
-    for (const page of [6, 13, 22]) {
-      const { body } = await request(data, "target=all&page=" + page + "&jump=1&page_size=30");
-      const expected = sqlite.prepare("SELECT id FROM posts WHERE status='active' ORDER BY created_at DESC,id DESC LIMIT 30 OFFSET ?")
-        .all((page - 1) * 30).map(row => row.id);
-      assert.deepEqual(body.posts.map(post => post.post_id), expected);
-      assert.ok(split);
-    }
-  } finally { sqlite.close(); }
-});
-
 test("ranked cache checks live membership, catalog, mode, refresh and expiry before reuse", async () => {
   const data = fixture(240);
   const stored = new Map();
@@ -879,162 +681,6 @@ function aiFixture(count = 1200) {
   return { ...data, clock };
 }
 
-test("KST calendar includes both days, milliseconds and leap day with no wrapping of indexed dates", async () => {
-  const data = fixture(7);
-  try {
-    const stamps = ["2024-02-28T14:59:59.999Z", "2024-02-28T15:00:00.000Z",
-      "2024-02-29T10:00:00Z", "2024-02-29T14:59:59.999Z", "2024-02-29T15:00:00.000Z",
-      "2024-03-03T09:00:00Z", "2024-02-29T14:00:00Z"];
-    stamps.forEach((stamp, i) => data.sqlite.prepare("UPDATE posts SET created_at=? WHERE id=?").run(stamp, i+1));
-    data.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=7");
-    const ids = async params => (await request(data, params)).body.posts.map(p => p.post_id);
-    assert.deepEqual(await ids("from=2024-02-29&to=2024-02-29"), [4, 3, 2]);
-    assert.deepEqual(await ids("from=2024-02-29"), [6, 5, 4, 3, 2]);
-    assert.deepEqual(await ids("to=2024-02-29"), [4, 3, 2, 1]);
-    assert.deepEqual(await ids("from=2024-02-29&to=2024-03-01&target=all&q=post"), [5, 4, 3, 2]);
-    assert.deepEqual(await ids("from=2024-02-29&target=all&exclude_archive=dcinside-singularity"), []);
-    assert.deepEqual(await ids("to=2024-01-01"), []);
-    const scan = data.queries.find(q => q.sql.includes("posts.created_at >= ?"));
-    assert.match(scan.sql, /posts.created_at < \?/);
-    assert.match(scan.sql, /LIMIT 31\b/);
-    const plan = data.sqlite.prepare("EXPLAIN QUERY PLAN " + scan.sql).all(...scan.values).map(r => r.detail).join(" ");
-    assert.match(plan, /idx_posts_archive_created_at .*created_at>\? AND created_at<\?/);
-    assert.doesNotMatch(plan, /TEMP B-TREE/);
-  } finally { data.sqlite.close(); }
-});
-
-test("filtered range dates stop at the public cursor and exclude hidden rows and lookahead", async () => {
-  const data = fixture(550);
-  try {
-    data.sqlite.exec(`UPDATE posts SET title='search';
-      UPDATE posts SET created_at='2026-09-05T14:59:59.999Z' WHERE id<=518;
-      UPDATE posts SET created_at='2026-09-05T15:00:00.000Z' WHERE id>518;
-      UPDATE posts SET status='hidden',created_at='2026-10-10T00:00:00Z' WHERE id=550;
-      UPDATE posts SET archive_key='game-news',created_at='2026-09-30T00:00:00Z' WHERE id=549`);
-    const base = "target=all&exclude_archive=game-news&view=list";
-    const window = async suffix => (await request(data, base + suffix)).body.pagination.scan_window;
-    assert.equal(await window(""), undefined);
-    assert.deepEqual(await window("&q=search"), { count: 30, from: "2026-09-06", to: "2026-09-06" });
-    assert.deepEqual(await window("&q=search&seek=2"), { count: 30, from: "2026-09-05", to: "2026-09-05" });
-    assert.deepEqual(await window("&q=none"), { count: 512, from: "2026-09-05", to: "2026-09-06" });
-    assert.deepEqual(await window("&q=none&seek=2"), { count: 36, from: "2026-09-05", to: "2026-09-05" });
-    for (const sort of ["upvotes", "comments", "added"]) {
-      assert.deepEqual(await window("&q=none&sort=" + sort), { count: 512 });
-    }
-    const page2 = await request(data, base + "&q=search&seek=2");
-    const reverse = await window("&q=search&cursor=" + page2.body.pagination.previous_cursor);
-    assert.deepEqual(reverse, { count: 30, from: "2026-09-06", to: "2026-09-06" });
-    assert.deepEqual(await window("&to=2025-12-31"), { count: 0 });
-  } finally { data.sqlite.close(); }
-});
-
-test("calendar seeks, sparse matching, reverse pages and cursors stay within the period", async () => {
-  const data = fixture(1600);
-  const caches = globalThis.caches;
-  const keys = [];
-  globalThis.caches = { default: { async match(key) { keys.push(key.url); }, async put() {} } };
-  try {
-    data.sqlite.exec(`UPDATE posts SET created_at='2026-09-04T14:59:59Z' WHERE id<=200;
-      UPDATE posts SET created_at='2026-09-05T15:00:00Z' WHERE id>1300`);
-    const base = "view=list&from=2026-09-05&to=2026-09-05";
-    const { body: fifth } = await request(data, base + "&seek=5");
-    assert.deepEqual(fifth.posts.map(r => r.post_id), Array.from({length: 30}, (_, i) => 1180-i));
-    assert.equal(fifth.pagination.last_page, null);
-    assert.ok(keys.some(k => k.includes("from=2026-09-05") && k.includes("to=2026-09-05")));
-    const next = await request(data, base + "&cursor=" + fifth.pagination.next_cursor);
-    const previous = await request(data, base + "&cursor=" + next.body.pagination.previous_cursor);
-    assert.deepEqual(previous.body.posts, fifth.posts);
-    const scans = data.queries.filter(q => q.sql.includes("(posts.created_at, posts.id)"));
-    assert.ok(scans.length >= 2);
-    assert.doesNotMatch(scans.at(-2).sql, /posts.created_at < \?/);
-    assert.doesNotMatch(scans.at(-1).sql, /posts.created_at >= \?/);
-    data.sqlite.exec("UPDATE posts SET title='needle' WHERE id=254");
-    const sparse = (await request(data, base + "&q=needle&seek=3")).body;
-    assert.equal(sparse.pagination.page, 3);
-    assert.equal(sparse.pagination.has_next, false);
-    assert.deepEqual(sparse.posts.map(r => r.post_id), [254]);
-    const token = fifth.pagination.next_cursor;
-    const payload = JSON.parse(Buffer.from(token, "base64url"));
-    payload.key[0] = "2026-09-05T15:00:00.000Z";
-    const outside = Buffer.from(JSON.stringify(payload)).toString("base64url");
-    const before = data.queries.length;
-    for (const query of [base + "&cursor=" + outside, "view=list&to=2026-09-05&cursor=" + token,
-      "from=2026-09-05&to=2026-09-07&cursor=" + token, "from=2026-09-06&to=2026-09-05",
-      "from=2026-02-29", "from=2026-11-31", "to=2026-13-04", "to=2026-9-5",
-      "from=2026-11-01&from=", "from=2026-03-21&sort=added", "to=2026-11-01&sort=comments"]) {
-      const response = await onRequestGet({ request: new Request("https://example.com/api/archive?" + query), env: { DB: data.db } });
-      assert.equal(response.status, 400, query);
-    }
-    assert.equal(data.queries.length, before);
-  } finally { globalThis.caches = caches; data.sqlite.close(); }
-});
-
-test("AI calendar seeks by first publication, mixed archives use the original clock", async () => {
-  const data = aiFixture(300);
-  try {
-    const day = "from=2026-11-02&to=2026-11-02";
-    const ai = await request(data, day + "&target=ai-practice&q=post");
-    assert.equal(ai.body.posts.length, 30);
-    assert.equal(ai.body.pagination.scan_window.from, "2026-11-02");
-    assert.equal(ai.body.pagination.scan_window.to, "2026-11-02");
-    assert.ok(ai.body.posts.every(row => row.first_published_at >= "2026-11-01T15:00:00"));
-    const scan = data.queries.find(q => q.sql.includes("posts.first_published_at >= ?"));
-    const plan = data.sqlite.prepare("EXPLAIN QUERY PLAN " + scan.sql).all(...scan.values);
-    assert.ok(plan.some(r => r.detail.includes("idx_posts_ai_first_published")));
-    assert.deepEqual((await request(data, day + "&target=all")).body.posts, []);
-    assert.equal((await request(data, "to=2026-09-05&target=all")).body.posts.length, 30);
-  } finally { data.sqlite.close(); data.clock.close(); }
-});
-
-test("AI materials use bounded first-publication windows and distinct cursor identities", async () => {
-  const data = aiFixture(900);
-  try {
-    data.sqlite.exec(`UPDATE posts SET content_kind=CASE WHEN id%7=0 THEN 'experience' ELSE 'reference' END,
-      post_url=CASE WHEN id%4=0 THEN 'https://github.com/example/project/issues/' || id
-          WHEN id%4=1 THEN 'https://github.com/example/project/discussions/' || id
-          WHEN id%4=2 THEN 'https://example.test/example/project/issues/' || id
-          ELSE 'https://example.test/articles/' || id END;
-      UPDATE posts SET status='hidden' WHERE id%29=0;`);
-    for (const material of ["experience", "reference", "no-issues"]) {
-      const where = material === "no-issues" ? "id%4!=0" : material === "experience" ? "id%7=0" : "id%7!=0";
-      const expected = data.sqlite.prepare(`SELECT id FROM posts WHERE status='active' AND ${where}
-        ORDER BY first_published_at DESC,id DESC`).all().map(item => item.id);
-      const params = new URLSearchParams({ target: "ai-practice", view: "list", material, page_size: "30" });
-      const first = (await request(data, params)).body;
-      assert.deepEqual(first.posts.map(row => row.post_id), expected.slice(0, 30));
-      assert.equal(first.summary.filtered_posts, null);
-      assert.equal(first.pagination.last_page, null);
-      assert.ok(!first.pagination.rank_jump);
-      params.set("seek", "3");
-      const third = (await request(data, params)).body;
-      assert.deepEqual(third.posts.map(row => row.post_id), expected.slice(60, 90));
-      params.delete("seek");
-      params.set("cursor", third.pagination.previous_cursor);
-      assert.deepEqual((await request(data, params)).body.posts.map(row => row.post_id), expected.slice(30, 60));
-      params.set("material", material === "experience" ? "no-issues" : "experience");
-      const changed = await onRequestGet({ request: new Request(`https://example.com/api/archive?${params}`), env: { DB: data.db } });
-      assert.equal(changed.status, 400);
-      params.delete("cursor");
-      params.set("material", material);
-      params.set("subject", "프로젝트 운영");
-      params.set("q", "needle");
-      const filtered = (await request(data, params)).body;
-      assert.ok(filtered.posts.every(p => expected.includes(p.post_id) && p.title === "needle"));
-    }
-    for (const query of data.queries.filter(row => row.sql.includes("id AS cursor_id"))) {
-      const plan = data.sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.values).map(row => row.detail).join(" ");
-      assert.match(plan, /USING INDEX idx_posts_ai_first_published/u);
-      assert.doesNotMatch(plan, /USE TEMP B-TREE/u);
-      assert.ok(query.rows <= 512);
-    }
-    for (const params of ["target=all&material=reference", "target=ai-practice&material=OTHER",
-      "target=game-news&material=experience", "target=ai-practice&material=experience&material=reference"]) {
-      const response = await onRequestGet({ request: new Request(`https://example.com/api/archive?${params}`), env: { DB: data.db } });
-      assert.equal(response.status, 400);
-    }
-  } finally { data.sqlite.close(); data.clock.close(); }
-});
-
 test("AI first-publication SQL traverses tied dates both ways with the scoped index and original dates intact", async () => {
   const data = aiFixture();
   try {
@@ -1137,10 +783,6 @@ test("AI ordering separates old cursors and edge cache while other archives reje
   globalThis.caches = { default: { async match(key) { keys.push(key.url); }, async put() {} } };
   try {
     const first = (await request(data, "target=ai-practice&q=post")).body;
-    for (const material of ["experience", "reference", "no-issues"]) {
-      await request(data, `target=ai-practice&q=post&material=${material}`);
-      assert.ok(keys.some(key => new URL(key).searchParams.get("material") === material));
-    }
     const decoded = JSON.parse(Buffer.from(first.pagination.next_cursor, "base64url"));
     const signature = JSON.parse(decoded.signature);
     delete signature.ordering;
@@ -1160,4 +802,117 @@ test("AI ordering separates old cursors and edge cache while other archives reje
     assert.equal(new URL(gameKey).searchParams.has("ordering"), false);
     assert.equal(new URL(gameKey).searchParams.get("sort"), "created_at");
   } finally { globalThis.caches = original; data.sqlite.close(); data.clock.close(); }
+});
+
+test("topic filter joins current ordered slots and legacy assignments by post ID only", async t => {
+  const data = fixture(655);
+  t.after(() => data.sqlite.close());
+  data.sqlite.exec(`PRAGMA foreign_keys=ON;
+    INSERT INTO community_topics(id,archive_key,normalized_label,label,first_seen_at,last_seen_at) VALUES
+      (1,'dcinside-singularity','one','One','now','now'),(2,'dcinside-singularity','two','Two','now','now'),
+      (3,'dcinside-singularity','three','Three','now','now'),(4,'dcinside-agent-stack','four','Four','now','now');
+    INSERT INTO community_post_topics VALUES(651,2,1,'before');
+    INSERT INTO community_post_topic_analyses
+      (post_id,archive_key,input_hash,instruction_version,model_id,analyzed_at,topic_1,topic_2,topic_3)
+      SELECT id,archive_key,lower(hex(zeroblob(32))),'v1','m','after',
+        CASE WHEN id=652 THEN 2 ELSE 1 END, CASE WHEN id=653 THEN 2 END,
+        CASE WHEN id>=654 THEN 2 END FROM posts WHERE id>651;
+    UPDATE posts SET status='hidden' WHERE id=655;
+    UPDATE posts SET upvotes=10 WHERE id>=651;`);
+  for (const sort of ["upvotes", "created_at", "comments"]) {
+    const { body } = await request(data, `topic=2&sort=${sort}`);
+    assert.deepEqual(body.posts.map(p => p.post_id).sort(), [651,652,653,654]);
+    const stmt = data.queries.findLast(q => q.sql.includes("WITH candidates"));
+    const plan = data.sqlite.prepare(`EXPLAIN QUERY PLAN ${stmt.sql}`).all(...stmt.values);
+    assert.ok(plan.some(r => /SEARCH analysis USING INTEGER PRIMARY KEY/i.test(r.detail)));
+    assert.ok(plan.some(r => /SEARCH selected_post_topic USING/i.test(r.detail)));
+    assert.ok(plan.every(r => !/SCAN (analysis|selected_post_topic)/i.test(r.detail)));
+  }
+  assert.throws(() => data.sqlite.exec("UPDATE community_post_topic_analyses SET topic_3=topic_1 WHERE post_id=652"));
+  assert.throws(() => data.sqlite.exec("UPDATE community_post_topic_analyses SET topic_3=98 WHERE post_id=652"));
+  const invalid = await onRequestGet({ request: new Request("https://example.com/api/archive?topic=4"), env: { DB: data.db } });
+  assert.equal(invalid.status, 400);
+  data.sqlite.exec("DELETE FROM community_topics WHERE id=2");
+  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM community_topic_assignments WHERE topic_id=2").get().n, 0);
+  assert.equal(data.sqlite.prepare("SELECT count(*) n FROM community_post_topic_analyses").get().n, 4);
+});
+
+test("retiring insertion order preserves every post and can be repeated or reversed", async t => {
+  const data = fixture(521);
+  const { sqlite } = data;
+  t.after(() => sqlite.close());
+  const [build, retire] = await Promise.all(["033_archive_arrivals", "039_retire_archive_arrivals"].map(
+    name => readFile(new URL(`../cloudflare/migrations/${name}.sql`, import.meta.url), "utf8")
+  ));
+  const posts = () => sqlite.prepare("SELECT * FROM posts ORDER BY id").all();
+  const buckets = () => sqlite.prepare("SELECT * FROM archive_arrival_groups ORDER BY archive_key, bucket").all();
+  const objects = () => sqlite.prepare("SELECT name FROM sqlite_master WHERE name GLOB 'archive_arrival*'").all();
+  assert.deepEqual(objects(), []);
+  sqlite.exec("UPDATE posts SET status='hidden' WHERE id=260");
+  const before = posts();
+  sqlite.exec(build);
+  const index = buckets();
+  assert.equal(index.length, 3);
+  assert.equal(objects().length, 4);
+  sqlite.exec(retire);
+  sqlite.exec(retire);
+  assert.deepEqual(objects(), []);
+  assert.deepEqual(posts(), before);
+  const { body } = await request(data, "sort=created_at");
+  assert.equal(body.posts.length, 30);
+  assert.equal("arrival_heads" in body.summary, false);
+  assert.ok(data.queries.every(query => !query.sql.includes("archive_arrival")));
+  sqlite.exec(build);
+  assert.deepEqual(buckets(), index);
+  assert.deepEqual(posts(), before);
+});
+
+test("a concurrent newest-cell split keeps old anchors valid and returns the exact numbered page", async () => {
+  const data = fixture(750);
+  const { sqlite } = data;
+  const statements = (await readFile(new URL("../cloudflare/archive_rank_repack.sql", import.meta.url), "utf8"))
+    .split(/^-- next statement\s*$/m).map(sql => sql.replace(/^--[^\r\n]*(?:\r?\n|$)/gm, "").trim());
+  function repack() {
+    const { group_key } = sqlite.prepare("SELECT group_key FROM archive_rank_groups WHERE needs_work=1").get();
+    sqlite.exec("BEGIN");
+    for (const sql of statements) {
+      const stmt = sqlite.prepare(sql);
+      if (sql.includes("?1")) stmt.all({ "?1": group_key });
+      else stmt.all();
+    }
+    sqlite.exec("COMMIT");
+    return group_key;
+  }
+  try {
+    const counts = { ["a" + Buffer.from("dcinside-singularity").toString("hex").toUpperCase()]: 750 };
+    const edge = ["", -9007199254740991];
+    sqlite.prepare("UPDATE archive_rank_state SET mode='public',groups_json=?")
+      .run(JSON.stringify({ g0: [...edge, counts] }));
+    sqlite.prepare("INSERT INTO archive_rank_groups(group_key,cells_json,needs_work) VALUES('g0',?,1)")
+      .run(JSON.stringify({ c0: [...edge, 750, counts] }));
+    sqlite.prepare("INSERT INTO archive_rank_boundaries VALUES(?,?,'g0','c0')").run(...edge);
+    repack();
+    sqlite.exec(`INSERT INTO posts(id,source_key,archive_key,external_post_id,canonical_post_key,title,post_url,
+          created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
+      SELECT id+750,source_key,archive_key,id+750,id+750,title,post_url,created_at,created_at_raw,
+             fetched_at,first_seen_at,last_seen_at,qualifies_by FROM posts WHERE id<=25;
+      UPDATE archive_stats SET active_post_count=775,stats_version=stats_version+1 WHERE archive_key='dcinside-singularity';`);
+    const send = data.db.batch;
+    let split = false;
+    data.db.batch = async items => {
+      if (!split && data.queries.at(-1)?.sql.includes("SELECT cells_json FROM archive_rank_groups")) {
+        const key = repack();
+        assert.equal(sqlite.prepare("SELECT needs_work FROM archive_rank_groups WHERE group_key=?").get(key).needs_work, 0);
+        split = true;
+      }
+      return send(items);
+    };
+    for (const page of [6, 13, 22]) {
+      const { body } = await request(data, "target=all&page=" + page + "&jump=1&page_size=30");
+      const expected = sqlite.prepare("SELECT id FROM posts WHERE status='active' ORDER BY created_at DESC,id DESC LIMIT 30 OFFSET ?")
+        .all((page - 1) * 30).map(row => row.id);
+      assert.deepEqual(body.posts.map(post => post.post_id), expected);
+      assert.ok(split);
+    }
+  } finally { sqlite.close(); }
 });

@@ -53,10 +53,7 @@ test("discloses advertising data handling and cookieless analytics concisely", (
   assert.match(privacyHtml, /개인을 추적하는 쿠키나 브라우저 지문을 사용하지 않습니다/u);
   assert.match(privacyHtml, /href="https:\/\/www\.cloudflare\.com\/privacypolicy\/"/u);
   assert.doesNotMatch(privacyHtml, /현재 광고는 게재하지 않습니다|이용자의 개인정보를 직접 수집하거나\s+저장하지 않습니다|시크릿 링크|관리자|기사 평가|인증|비로그인|실제 사람|방문자의 신원/u);
-  assert.match(privacyHtml, /시행일: 2026년 12월 13일/u);
-  assert.match(privacyHtml, /id="reading-enabled"/u);
-  assert.match(privacyHtml, /id="reading-clear"/u);
-  assert.match(privacyHtml, /최대 1,200개/u);
+  assert.match(privacyHtml, /시행일: 2026년 10월 19일/u);
 });
 
 test("ships static, responsive pages through the public mirror", () => {

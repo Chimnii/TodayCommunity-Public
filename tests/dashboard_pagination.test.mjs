@@ -6,28 +6,6 @@ import { dashboardAppSource as appWithoutInitialization } from "./dashboard_app_
 
 const appUrl = new URL("../dashboard/app.js", import.meta.url);
 
-test("a board switch from below the tabs reveals the heading exactly once and keeps tab focus", () => {
-  for (const [top, expected] of [[141, []], [41, []], [33, ["start"]], [-462, ["start"]]]) {
-    const scrolled = [];
-    const focused = [];
-    const nodes = {
-      "#archive-title": {
-        getBoundingClientRect: () => ({ top }),
-        scrollIntoView: options => scrolled.push(options.block),
-      },
-      "#archive-tabs": {
-        parentElement: { getBoundingClientRect: () => ({ bottom: 41 }) },
-        querySelector: () => ({ focus: options => focused.push(options.preventScroll) }),
-      },
-    };
-    const env = { document: { querySelector: selector => nodes[selector] || {} } };
-    vm.runInNewContext(appWithoutInitialization +
-      "\nstate.focusArchiveTabAfterLoad = true; restoreArchiveTabFocus(); restoreArchiveTabFocus();", env);
-    assert.deepEqual(scrolled, expected);
-    assert.deepEqual(focused, [true]);
-  }
-});
-
 test("dashboard applies link exclusions before the first all-page query without forwarding them to analytics", async () => {
   for (const [auth, included, status, expected] of [
     ["authenticated", true, 200, "game-news"], ["authenticated", false, 200, "ai-practice"],
@@ -116,7 +94,6 @@ function archiveRequestHarness({ storage, fetchImpl, bootstrap, now = () => 1000
       return {
         setCustomValidity(value) { events.push({ type: "validity", value }); },
         reportValidity() { events.push({ type: "report-validity" }); },
-        setAttribute(name, value) { events.push({ type: "attribute", name, value }); },
       };
     } },
     window: { clearTimeout() {} },
@@ -246,49 +223,6 @@ test("malformed, mismatched and visibility-invalidated bootstrap always uses the
     await h.loadArchive();
     assert.equal(h.calls.length, 1);
     assert.ok(h.events.some(event => event.type === "loading"));
-  }
-});
-
-test("manual refresh rechecks just the visible list and does not start concurrent reads", async () => {
-  let finish;
-  const h = archiveRequestHarness({ bootstrap: publicBootstrap(),
-    fetchImpl: () => new Promise(resolve => { finish = resolve; }) });
-  await h.loadArchive();
-  const pending = h.loadArchive({ refresh: true });
-  await h.loadArchive({ refresh: true });
-  assert.equal(h.calls.length, 1);
-  assert.equal(h.calls[0].headers["x-tc-refresh"], "1");
-  assert.equal(h.calls[0].cache, "no-store");
-  assert.equal(h.state.dataSource, "refreshing");
-  assert.equal(h.state.archive.posts[0].title, "server-rendered post");
-  assert.equal(h.events.filter(e => e.type === "render").length, 1);
-  assert.ok(!h.events.some(e => e.type === "loading"));
-  finish({ ok: true, json: async () => ({ target: h.state.target, posts: [{title: "new post"}] }) });
-  assert.equal(await pending, true);
-  assert.equal(h.state.archive.posts[0].title, "new post");
-  assert.equal(h.archiveCacheBypassActive(), false);
-  Object.assign(h.state, { target: "favorites" });
-  await h.loadArchive({ refresh: true });
-  assert.equal(h.calls.length, 1);
-});
-
-test("manual refresh keeps exact filters and cursor, and offline fallback respects visibility changes", async () => {
-  const h = archiveRequestHarness({ fetchImpl: async () => ({ ok: true, json: async () =>
-    ({ target: "dcinside-singularity", pagination: { page: 3 }, posts: [] }) }) });
-  Object.assign(h.state, { page: 3, cursor: "bounded", search: "테스트", minComments: 2 });
-  await h.loadArchive();
-  await h.loadArchive({ refresh: true });
-  assert.equal(h.urls.length, 2);
-  assert.equal(h.urls[1], h.urls[0]);
-  assert.ok(h.urls[1].includes("cursor=bounded"));
-  assert.equal(h.calls[1].cache, "no-store");
-  for (const invalidate of [false, true]) {
-    const app = archiveRequestHarness({ bootstrap: publicBootstrap(), fetchImpl: async () => { throw new Error("offline"); } });
-    await app.loadArchive();
-    if (invalidate) app.markArchiveChanged();
-    assert.notEqual(await app.loadArchive({ refresh: true }), true);
-    assert.equal(app.state.dataSource, invalidate ? "unavailable" : "stale");
-    assert.equal(app.state.archive.posts.length, invalidate ? 0 : 1);
   }
 });
 
@@ -491,20 +425,16 @@ test("legacy navigation keeps filters, paging, tracking and fragments while writ
   assert.equal(h.window.location.href, "https://todaycommunity.chiment.kr/favorites?cursor=next%3A2%3A2");
 });
 
-test("calendar location round trips to the selected archive without changing canonical metadata", () => {
-  const url = "https://todaycommunity.chiment.kr/munich?from=2026-08-31&to=2026-09-01";
-  const app = metadataHarness(url + "&sort=comments");
-  app.hydrateStateFromUrl();
-  assert.equal(app.state.sortBy, "created_at");
-  assert.equal(app.state.period.start, "2026-08-30T15:00:00");
-  assert.equal(app.state.period.end, "2026-09-01T15:00:00");
-  app.syncStateToUrl();
-  assert.equal(app.window.location.href, url);
-  app.window.location.href = "https://todaycommunity.chiment.kr/favorites?from=2026-08-31";
-  app.hydrateStateFromUrl();
-  assert.equal(app.state.period, null);
-  app.syncStateToUrl();
-  assert.equal(app.window.location.href, "https://todaycommunity.chiment.kr/favorites");
+test("retired views open the normal first page without reusing incompatible continuations", () => {
+  for (const variant of ["sort=added", "from=2026-12-12", "to=2026-12-13", "material=reference"]) {
+    const h = metadataHarness(`https://todaycommunity.chiment.kr/all?${variant}&q=AI&page=4&cursor=old`);
+    h.hydrateStateFromUrl();
+    assert.equal(h.state.page, 1);
+    assert.equal(h.state.cursor, "");
+    assert.equal(h.state.sortBy, "created_at");
+    h.syncStateToUrl();
+    assert.equal(h.window.location.href, "https://todaycommunity.chiment.kr/all?q=AI");
+  }
 });
 
 function filterRequestHarness({ waitForIdentity } = {}) {
@@ -513,7 +443,7 @@ function filterRequestHarness({ waitForIdentity } = {}) {
   const requests = [];
   let saves = 0;
   const runtime = vm.createContext({
-    document: { querySelector: () => ({ value: "", setAttribute(key, value) { this[key] = value; } }) },
+    document: { querySelector: () => ({ value: "" }) },
     URLSearchParams,
     window: {
       clearTimeout(id) { timers.delete(id); },
@@ -537,22 +467,15 @@ function filterRequestHarness({ waitForIdentity } = {}) {
       elements.subjectSelect.options = [];
       hydrateStateFromUrl = setFiltersExpanded = syncTopicPanelForViewport = bindEvents =
         initializeGuestBanner = renderArchiveFilterControls = () => {};
-      applyContentKindMode = syncAddedOrder;
+      applyContentKindMode = () => {};
       ensureFeedbackSession = async () => state.feedbackSession = await waitForIdentity;
       loadArchiveFilterPreference = async () => {
         state.archiveFilterLoaded = true;
         state.excludedArchiveKeys = new Set(["game-news"]);
       };
     }
-    for (const node of [elements.periodFrom, elements.periodTo, elements.filterToggle]) {
-      node.focus = () => { node.focused = true; };
-      node.validity = { valid: true };
-    }
-    setFiltersExpanded = expanded => { elements.filterToggle.expanded = expanded; };
-    globalThis.filterReview = { state, elements, buildApiUrl, handleFilterControlUpdate, applyPeriod,
-      applyRecentPeriod, formatScanWindow,
-      handleSearchCompositionStart, handleSearchCompositionEnd, syncAddedOrder, normalizeContentState,
-      initialize, cancelFilterUpdate };
+    globalThis.filterReview = { state, elements, buildApiUrl, handleFilterControlUpdate,
+      handleSearchCompositionStart, handleSearchCompositionEnd, initialize };
   `, runtime);
   return {
     ...runtime.filterReview, requests,
@@ -560,130 +483,6 @@ function filterRequestHarness({ waitForIdentity } = {}) {
     flush() { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); },
   };
 }
-
-test("single-click Korean periods include today and apply once across year and leap day boundaries", () => {
-  for (const [now, days, from, to] of [
-    ["2026-12-31T15:00:00Z", 7, "2026-12-26", "2027-01-01"],
-    ["2024-02-29T14:59:59.999Z", 1, "2024-02-29", "2024-02-29"],
-    ["2024-02-29T15:00:00Z", 30, "2024-02-01", "2024-03-01"],
-  ]) {
-    const app = filterRequestHarness();
-    const e = app.elements;
-    e.searchInput.value = "새 글";
-    e.periodFrom.value = "2020-01-01";
-    e.periodTo.value = "2019-09-05";
-    app.applyRecentPeriod(0, Date.parse(now));
-    app.flush();
-    assert.equal(app.requests.length, 0);
-    app.applyRecentPeriod(days, Date.parse(now));
-    app.flush();
-    assert.equal(app.requests.length, 1);
-    const params = new URL(app.requests[0], "https://example.com").searchParams;
-    assert.equal(params.get("q"), "새 글");
-    assert.equal(params.get("from"), from);
-    assert.equal(params.get("to"), to);
-    assert.equal(e.filterToggle.expanded, false);
-    assert.ok(e.filterToggle.focused);
-  }
-});
-
-test("search summaries distinguish the current scan from an archive total", () => {
-  const { formatScanWindow } = filterRequestHarness();
-  const sample = { count: 512, from: "2026-12-31", to: "2027-01-01" };
-  assert.equal(formatScanWindow(sample, 0), "26.12.31~27.01.01 · 512개 중 0개 일치");
-  assert.equal(formatScanWindow({ ...sample, from: "2027-01-01" }, 5), "27.01.01 · 512개 중 5개 일치");
-  assert.equal(formatScanWindow({ ...sample, from: "2026-12-06", to: "2026-12-13" }, 5),
-    "26.12.06~12.13 · 512개 중 5개 일치");
-  assert.equal(formatScanWindow({ count: 38 }, 30), "38개 중 30개 일치");
-  assert.equal(formatScanWindow({ count: 2 }, 30), "");
-  assert.equal(formatScanWindow(undefined, 1), "");
-  assert.equal(formatScanWindow({ count: 0 }, 0), "");
-});
-
-test("calendar edits hold drafts and apply once with the latest title, without resetting unrelated filters", () => {
-  const app = filterRequestHarness();
-  const e = app.elements;
-  Object.assign(app.state, { target: "dcinside-agent-stack", page: 4, cursor: "older", rankJump: true });
-  e.sortSelect.value = "added";
-  e.periodFrom.value = "2026-10-01";
-  e.periodTo.value = "2026-09-01";
-  app.handleFilterControlUpdate({ target: e.periodFrom });
-  app.handleFilterControlUpdate({ target: e.periodTo });
-  app.applyPeriod(false);
-  app.flush();
-  assert.ok(e.periodTo.focused);
-  assert.ok(e.periodError.textContent);
-  assert.equal(app.state.page, 4);
-  assert.equal(app.requests.length, 0);
-  e.periodTo.value = "2026-10-01";
-  e.searchInput.value = "모델";
-  app.handleFilterControlUpdate({ target: e.searchInput });
-  app.applyPeriod(false);
-  app.flush();
-  assert.equal(app.requests.length, 1);
-  assert.equal(app.state.page, 1);
-  assert.equal(app.state.rankJump, false);
-  assert.equal(app.state.cursor, "");
-  assert.equal(e.filterToggle.expanded, false);
-  assert.ok(e.filterToggle.focused);
-  assert.equal(e.sortSelect.disabled, true);
-  assert.equal(e.addedOrder.hidden, true);
-  assert.equal(e.periodChip.textContent, "2026-10-01 ×");
-  const params = new URL(app.requests[0], "https://example.com").searchParams;
-  assert.equal(params.get("q"), "모델");
-  assert.equal(params.get("sort"), "created_at");
-  assert.equal(params.get("from"), "2026-10-01");
-  assert.equal(params.get("to"), "2026-10-01");
-  app.applyPeriod(false);
-  app.flush();
-  assert.equal(app.requests.length, 1);
-  app.applyPeriod(true);
-  app.flush();
-  assert.equal(app.requests.length, 2);
-  assert.equal(e.sortSelect.disabled, false);
-  assert.equal(e.addedOrder.hidden, false);
-  assert.ok(e.periodChip.hidden);
-  assert.equal(app.state.search, "모델");
-  assert.doesNotMatch(app.requests[1], /[?&](from|to)=/);
-});
-
-test("calendar application during startup retains saved exclusions and uses the AI publication clock", async () => {
-  for (const target of ["all", "ai-practice"]) {
-    let resolve;
-    const app = filterRequestHarness({ waitForIdentity: new Promise(r => { resolve = r; }) });
-    app.state.target = target;
-    const loading = app.initialize();
-    app.elements.periodTo.value = "2026-10-01";
-    app.applyPeriod(false);
-    app.flush();
-    assert.equal(app.requests.length, 0);
-    resolve({ authentication: "authenticated" });
-    await loading;
-    assert.equal(app.requests.length, 1);
-    assert.match(app.requests[0], /to=2026-10-01/);
-    if (target === "all") assert.match(app.requests[0], /exclude_archive=game-news/);
-    else assert.match(app.requests[0], /sort=first_published_at/);
-    assert.equal(app.saves, 0);
-  }
-});
-
-test("added order works for community and game listings and stays off AI and favorites", () => {
-  const app = filterRequestHarness();
-  for (const target of ["dcinside-singularity", "all", "game-news", "ai-practice", "favorites"]) {
-    app.state.target = target;
-    app.state.sortBy = "added";
-    app.normalizeContentState();
-    app.syncAddedOrder();
-    const supported = !["ai-practice", "favorites"].includes(target);
-    assert.equal(app.elements.addedOrder.hidden, !supported);
-    assert.equal(app.elements.sortAddedOption.disabled, !supported);
-    if (supported) {
-      assert.equal(app.state.sortBy, "added");
-      assert.equal(app.elements.addedOrder["aria-pressed"], "true");
-      assert.match(app.buildApiUrl(), /sort=added/);
-    } else if (target === "ai-practice") assert.equal(app.state.sortBy, "first_published_at");
-  }
-});
 
 function hiddenCountHarness() {
   const pending = [];
@@ -732,45 +531,13 @@ test("visibility changes invalidate in-flight counts and ignore stale successes 
   }
 });
 
-test("early AI selection survives identity resolution and a later in-flight render", async () => {
-  let resolve;
-  const app = filterRequestHarness({ waitForIdentity: new Promise(r => { resolve = r; }) });
-  Object.assign(app.state, { target: "ai-practice", page: 7, cursor: "prior", rankJump: true });
-  const loading = app.initialize();
-  app.elements.aiMaterial.value = "experience";
-  app.handleFilterControlUpdate({ target: app.elements.aiMaterial });
-  app.flush();
-  assert.deepEqual(app.requests, []);
-  resolve({ authentication: "guest" });
-  await loading;
-  assert.equal(app.requests.length, 1);
-  assert.match(app.requests[0], /material=experience/);
-  assert.equal(app.state.page, 1);
-  assert.equal(app.state.rankJump, false);
-  assert.equal(app.state.cursor, "");
-  app.elements.aiMaterial.value = "reference";
-  app.handleFilterControlUpdate({ target: app.elements.aiMaterial });
-  app.syncAddedOrder();
-  assert.equal(app.elements.aiMaterial.value, "reference");
-  app.flush();
-  assert.equal(app.requests.length, 2);
-  assert.match(app.requests[1], /material=reference/);
-  app.elements.aiMaterial.value = "no-issues";
-  app.handleFilterControlUpdate({ target: app.elements.aiMaterial });
-  app.cancelFilterUpdate();
-  app.syncAddedOrder();
-  app.flush();
-  assert.equal(app.elements.aiMaterial.value, "reference");
-  assert.equal(app.requests.length, 2);
-});
-
 test("startup filters keep saved exclusions and do not submit or overwrite unfinished Hangul", async () => {
   for (const composing of [true, false]) {
     let resolve;
     const app = filterRequestHarness({ waitForIdentity: new Promise(r => { resolve = r; }) });
     app.state.target = "all";
     const loading = app.initialize();
-    app.elements.sortSelect.value = "added";
+    app.elements.sortSelect.value = "upvotes";
     app.handleFilterControlUpdate({ target: app.elements.sortSelect });
     if (composing) app.handleSearchCompositionStart();
     app.elements.searchInput.value = composing ? "게" : "게임";
@@ -779,7 +546,7 @@ test("startup filters keep saved exclusions and do not submit or overwrite unfin
     await loading;
     assert.equal(app.requests.length, 1);
     const first = new URL(app.requests[0], "https://example.test");
-    assert.equal(first.searchParams.get("sort"), "added");
+    assert.equal(first.searchParams.get("sort"), "upvotes");
     assert.equal(first.searchParams.get("q"), composing ? null : "게임");
     assert.deepEqual(first.searchParams.getAll("exclude_archive"), ["game-news"]);
     assert.equal(app.elements.searchInput.value, composing ? "게" : "게임");

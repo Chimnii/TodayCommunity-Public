@@ -1,5 +1,4 @@
-import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archivePeriod, archiveTargetFromUrl, communityDateLabel, koreanArchiveDate } from "./archive-routes.js";
-import { browserStore, introPreference, readingHistory } from "./reading.js";
+import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archiveTargetFromUrl, communityDateLabel } from "./archive-routes.js";
 
 const ORIGIN = "https://todaycommunity.chiment.kr";
 const ALL_TARGET = "all";
@@ -127,8 +126,6 @@ const FALLBACK_ARCHIVES = Object.freeze([
 const DEFAULT_STATE = Object.freeze({
   search: "",
   subject: "",
-  material: "",
-  period: null,
   topicId: 0,
   minUpvotes: 0,
   minComments: 0,
@@ -138,9 +135,9 @@ const DEFAULT_STATE = Object.freeze({
   cursor: "",
   rankJump: false,
 });
-const VALID_SORTS = new Set(["created_at", "first_published_at", "added", "upvotes", "comments"]);
+const VALID_SORTS = new Set(["created_at", "first_published_at", "upvotes", "comments"]);
+const RETIRED_FILTER_KEYS = ["from", "to", "material"];
 const VALID_PAGE_SIZES = new Set([20, 30, 50, 100]);
-const AI_MATERIALS = new Set(["experience", "reference", "no-issues"]);
 const DESKTOP_SUBJECT_PREVIEW_LENGTH = 5;
 const MOBILE_SUBJECT_PREVIEW_LENGTH = 5;
 const ARTICLE_SOURCE_LABELS = Object.freeze({
@@ -215,19 +212,10 @@ const state = {
 };
 
 const elements = {
-  intro: document.querySelector("#archive-intro"),
-  introToggle: document.querySelector("#intro-toggle"),
-  readingSummary: document.querySelector("#reading-summary"),
-  addedOrder: document.querySelector("#added-order"),
-  aiMaterial: document.querySelector("#ai-material"),
-  sortAddedOption: document.querySelector('#sort-select option[value="added"]'),
-  filterToggleLabel: document.querySelector("#filter-toggle-label"),
   archiveTabs: document.querySelector("#archive-tabs"),
   sourceDescription: document.querySelector("#source-description"),
   summaryTotal: document.querySelector("#summary-total"),
   summaryLatest: document.querySelector("#summary-latest"),
-  refreshList: document.querySelector("#refresh-list"),
-  refreshNote: document.querySelector("#refresh-note"),
   runCount: document.querySelector("#run-count"),
   runsOpen: document.querySelector("#runs-open"),
   runsClose: document.querySelector("#runs-close"),
@@ -265,14 +253,6 @@ const elements = {
   sortCommentsOption: document.querySelector('#sort-select option[value="comments"]'),
   pageSizeSelect: document.querySelector("#page-size-select"),
   filterForm: document.querySelector("#filter-form"),
-  periodFrom: document.querySelector("#period-from"),
-  periodTo: document.querySelector("#period-to"),
-  periodApply: document.querySelector("#period-apply"),
-  periodPresets: document.querySelector("#period-presets"),
-  periodClear: document.querySelector("#period-clear"),
-  periodChip: document.querySelector("#period-chip"),
-  periodHint: document.querySelector("#period-hint"),
-  periodError: document.querySelector("#period-error"),
   archiveFilter: document.querySelector("#archive-filter"),
   archiveFilterOptions: document.querySelector("#archive-filter-options"),
   archiveFilterStatus: document.querySelector("#archive-filter-status"),
@@ -337,75 +317,6 @@ const dateTimeFormatter = new Intl.DateTimeFormat("ko-KR", {
   hour12: false,
 });
 
-let reading = null;
-
-function showReadingStatus(link, status) {
-  const label = link.dataset.originalLabel || link.getAttribute("aria-label") || link.textContent;
-  link.dataset.originalLabel = label;
-  const description = status === "new" ? "지난 방문 이후 새로 수집" : status === "opened" ? "열어 본 글" : "";
-  link.dataset.reading = status;
-  link.setAttribute("aria-label", description ? `${description}, ${label}` : label);
-}
-
-function updateReadingSummary() {
-  const count = elements.posts.querySelectorAll('a.post-title-content[data-reading="new"]').length;
-  elements.readingSummary.hidden = count === 0;
-  elements.readingSummary.textContent = count ? `새 글 ${count}개` : "";
-}
-
-function refreshReadingStatus() {
-  if (!reading) return;
-  const items = new Map((state.archive?.posts || []).map(post => [post.post_id, post]));
-  for (const link of elements.posts.querySelectorAll("a.post-title-content[data-open-post]")) {
-    const post = items.get(Number(link.dataset.openPost));
-    if (post) showReadingStatus(link, reading.status(state.target, post));
-  }
-  updateReadingSummary();
-  refreshArrivalHint();
-  for (const tab of elements.archiveTabs.querySelectorAll("[data-board-key]")) {
-    const key = tab.dataset.boardKey;
-    renderTabGrowth(tab, state.archive?.archives?.find(row => row.archive_key === key));
-  }
-}
-
-function bindReadingControls() {
-  const store = browserStore();
-  reading = readingHistory(store);
-  const expand = expanded => {
-    elements.intro.dataset.expanded = String(expanded);
-    elements.introToggle.setAttribute("aria-expanded", String(expanded));
-    elements.introToggle.textContent = expanded ? "안내 접기" : "안내 펼치기";
-  };
-  expand(introPreference(store));
-  elements.introToggle.hidden = false;
-  elements.introToggle.addEventListener("click", () => {
-    const expanded = elements.intro.dataset.expanded !== "true";
-    expand(expanded);
-    introPreference(store, expanded);
-  });
-  function recordOpen(event) {
-    if (event.defaultPrevented || event.button !== (event.type === "auxclick" ? 1 : 0)) return;
-    const link = event.target.closest?.("a[data-open-post][href]");
-    if (!link) return;
-    const id = Number(link.dataset.openPost);
-    if (!Number.isSafeInteger(id) || id < 1) return;
-    reading.open(id);
-    refreshReadingStatus();
-  }
-  document.addEventListener("click", recordOpen);
-  document.addEventListener("auxclick", recordOpen);
-  window.addEventListener("storage", event => {
-    if (reading.sync(event.key)) refreshReadingStatus();
-  });
-  window.addEventListener("pageshow", event => {
-    if (event.persisted) {
-      reading.sync(null);
-      refreshReadingStatus();
-      expand(introPreference(store));
-    }
-  });
-}
-
 async function initialize() {
   state.initializingFilters = true;
   hydrateStateFromUrl();
@@ -455,7 +366,6 @@ let hiddenCountRequest = null;
 let hiddenCountGeneration = 0;
 let archiveBootstrapConsumed = false;
 let archiveBootstrapSnapshot = null;
-let lastLiveUrl = "";
 
 function consumeArchiveBootstrap(bypassCache) {
   if (archiveBootstrapConsumed) return null;
@@ -478,12 +388,12 @@ function consumeArchiveBootstrap(bypassCache) {
 }
 
 function filteredArchiveRequest() {
-  return hasActivePostFilters();
+  return Boolean(state.search || state.subject || state.topicId > 0 || state.minUpvotes > 0 || state.minComments > 0);
 }
 
 function archiveFilterKey() {
   return JSON.stringify([state.target, state.pageSize, state.search, state.subject,
-    state.material, state.period, state.topicId, state.minUpvotes, state.minComments, state.sortBy, [...state.excludedArchiveKeys].sort()]);
+    state.topicId, state.minUpvotes, state.minComments, state.sortBy, [...state.excludedArchiveKeys].sort()]);
 }
 
 function prepareQuickPageCursors(bypassCache) {
@@ -567,8 +477,7 @@ function markArchiveChanged() {
   } catch { /* Current-tab navigation still bypasses stale responses. */ }
 }
 
-async function loadArchive({ refresh = false } = {}) {
-  if (refresh && (state.activeRequest || state.initializingFilters || state.target === FAVORITES_TARGET)) return;
+async function loadArchive() {
   if (elements.runsDrawer.open) elements.runsDrawer.close();
   runsController?.abort();
   if (state.activeRequest) {
@@ -602,17 +511,8 @@ async function loadArchive({ refresh = false } = {}) {
   state.activeRequest = controller;
   const rankJump = state.rankJump && state.page > QUICK_PAGE_COUNT && !state.cursor && !filteredArchiveRequest();
   const bypassCache = archiveCacheBypassActive();
-  const bootstrap = consumeArchiveBootstrap(bypassCache || refresh);
+  const bootstrap = consumeArchiveBootstrap(bypassCache);
   if (bootstrap && !bootstrap.fresh) archiveBootstrapSnapshot = bootstrap;
-  // A manual refresh is a read of this exact public view. Preserve the
-  // displayed rows while it runs, without persisting a page or reusing
-  // it after a visibility change, a private visit, or a different query.
-  const keepView = refresh && !bypassCache && !rankJump && state.dataSource === "live" &&
-    lastLiveUrl === buildApiUrl() && state.archive?.target === state.target;
-  if (keepView) {
-    archiveBootstrapSnapshot = { apiUrl: lastLiveUrl, payload: state.archive };
-  }
-  lastLiveUrl = "";
   // A displayed snapshot is not a fresh cache entry: always revalidate it.
   // Drop it on navigation or visibility changes so it cannot show hidden posts
   // or results belonging to a different filter, page, or private archive.
@@ -621,17 +521,14 @@ async function loadArchive({ refresh = false } = {}) {
   if (snapshot) {
     state.archive = withArchiveCatalog(snapshot.payload);
     state.dataSource = "refreshing";
-    // Leave the list in place, including open summaries and feedback.
-    // Rendering an intermediate copy would also reload personal ratings.
-    if (keepView) elements.board.setAttribute("aria-busy", "true");
-    else render();
+    render();
   } else if (!bootstrap) {
     renderLoadingState();
   }
 
   try {
     const favoritesRevision = state.favoritesRevision;
-    const loaded = bootstrap?.fresh ? bootstrap : await fetchArchivePage(controller, bypassCache || refresh);
+    const loaded = bootstrap?.fresh ? bootstrap : await fetchArchivePage(controller, bypassCache);
     if (!loaded || controller.signal.aborted) return;
     const { payload, cursor } = loaded;
     if (state.cursor !== cursor) {
@@ -642,11 +539,6 @@ async function loadArchive({ refresh = false } = {}) {
     state.archive = withArchiveCatalog(payload);
     state.dataSource = "live";
     archiveBootstrapSnapshot = null;
-    if (reading && state.target !== FAVORITES_TARGET && !filteredArchiveRequest() &&
-        [defaultSortForTarget(), "added"].includes(state.sortBy) && Number(payload.pagination?.page) === 1) {
-      reading.observe(state.target, payload.posts || [], state.archive.archives, state.sortBy,
-        payload.summary?.arrival_heads);
-    }
 
     if (hasSecretLinkSession()) {
       if (payload.target === FAVORITES_TARGET && favoritesRevision === state.favoritesRevision) {
@@ -675,9 +567,7 @@ async function loadArchive({ refresh = false } = {}) {
       syncStateToUrl();
     }
 
-    if (state.target !== FAVORITES_TARGET) lastLiveUrl = buildApiUrl();
     render();
-    if (refresh) return true;
   } catch (error) {
     if (error.name === "AbortError" || controller.signal.aborted) {
       return;
@@ -737,9 +627,6 @@ function buildApiUrl({ page = state.page, cursor = state.cursor, seek = 0 } = {}
   if (state.subject) {
     params.set("subject", state.subject);
   }
-  if (state.target === AI_PRACTICE_TARGET && state.material) params.set("material", state.material);
-  if (state.period?.from) params.set("from", state.period.from);
-  if (state.period?.to) params.set("to", state.period.to);
   if (state.topicId > 0) {
     params.set("topic", String(state.topicId));
   }
@@ -829,8 +716,6 @@ function hasActivePostFilters() {
   return Boolean(
     state.search ||
     state.subject ||
-    state.material ||
-    state.period ||
     state.topicId > 0 ||
     state.minUpvotes > 0 ||
     state.minComments > 0
@@ -854,8 +739,6 @@ function defaultSortForTarget(target = state.target) {
 }
 
 function normalizeContentState() {
-  if (state.period) state.sortBy = defaultSortForTarget();
-  if (state.target !== AI_PRACTICE_TARGET || !AI_MATERIALS.has(state.material)) state.material = "";
   if (state.target !== AI_PRACTICE_TARGET && state.sortBy === "first_published_at") {
     state.sortBy = "created_at";
   }
@@ -873,62 +756,11 @@ function normalizeContentState() {
   }
   state.minUpvotes = 0;
   state.minComments = 0;
-  if (state.sortBy !== "added" || state.target === AI_PRACTICE_TARGET) state.sortBy = defaultSortForTarget();
+  state.sortBy = defaultSortForTarget();
   state.topicId = 0;
 }
 
-function syncPeriodSummary() {
-  if (elements.periodChip) {
-    const period = state.period;
-    const ai = state.target === AI_PRACTICE_TARGET;
-    elements.sortSelect.disabled = Boolean(period);
-    elements.periodHint.textContent = ai
-      ? "한국시간 첫 공개일 기준 · 하루만 찾으려면 두 날짜를 같게 입력하세요."
-      : "기간을 적용하면 최신순으로 봅니다. 하루만 찾을 땐 두 날짜를 같게 입력하세요. (한국시간)";
-    elements.periodChip.hidden = !period;
-    if (period) {
-      const label = period.from === period.to ? period.from
-        : period.from && period.to ? `${period.from} ~ ${period.to}`
-        : period.from ? `${period.from}부터` : `${period.to}까지`;
-      elements.periodChip.textContent = `${label} ×`;
-      elements.periodChip.setAttribute("aria-label", `${label} 기간 해제`);
-      elements.sortSelect.value = defaultSortForTarget();
-    }
-  }
-}
-
-function syncAddedOrder() {
-  syncPeriodSummary();
-  if (elements.aiMaterial) {
-    elements.aiMaterial.hidden = state.target !== AI_PRACTICE_TARGET;
-    if (!state.filtersEdited) elements.aiMaterial.value = state.material;
-  }
-  const supported = !state.period && state.target !== AI_PRACTICE_TARGET && state.target !== FAVORITES_TARGET;
-  if (elements.sortAddedOption) {
-    elements.sortAddedOption.hidden = !supported;
-    elements.sortAddedOption.disabled = !supported;
-  }
-  if (!elements.addedOrder) return;
-  const active = state.sortBy === "added";
-  elements.addedOrder.hidden = !supported;
-  elements.addedOrder.setAttribute("aria-pressed", String(active));
-  refreshArrivalHint();
-}
-
-function refreshArrivalHint() {
-  const button = elements.addedOrder;
-  if (!button) return;
-  const more = Boolean(reading && !button.hidden && state.dataSource === "live" &&
-    state.sortBy === "created_at" && state.page === 1 && !filteredArchiveRequest() &&
-    reading.moreArrivals(state.archive?.archives?.find(row => row.archive_key === state.target)));
-  button.setAttribute("data-more-arrivals", String(more));
-  button.title = more ? "첫 화면 밖에도 추가된 글이 있을 수 있어요. 추가순으로 보기"
-    : state.sortBy === "added" ? "최신순으로 돌아가기" : "작성일과 관계없이 최근 추가된 글부터 보기";
-  button.setAttribute("aria-label", more ? "추가순, 첫 화면 밖에도 추가된 글이 있을 수 있어요" : "추가순");
-}
-
 function applyContentKindMode() {
-  syncAddedOrder();
   elements.filterShell.hidden = state.target === FAVORITES_TARGET;
   elements.runsOpen.hidden = state.target === FAVORITES_TARGET;
   const articleMode = isArticleArchive();
@@ -1005,7 +837,7 @@ function applyContentKindMode() {
   if (articleMode) {
     elements.upvotesInput.value = "0";
     elements.commentsInput.value = "0";
-    elements.sortSelect.value = state.sortBy === "added" && !aiPractice ? "added" : defaultSortForTarget();
+    elements.sortSelect.value = defaultSortForTarget();
   }
   renderColumnHeaders(mixedMode);
 }
@@ -1235,20 +1067,6 @@ function queueArchiveFilterPreferenceSave() {
     });
 }
 
-function renderTabGrowth(tab, archive) {
-  const label = tab.dataset.tabLabel;
-  const grew = archive && archive.archive_key !== state.target && reading?.grew(archive);
-  if (grew) {
-    tab.dataset.growth = "true";
-    tab.title = "지난 확인보다 공개 글이 늘었습니다";
-    tab.setAttribute("aria-label", `${label}, ${tab.title}`);
-  } else {
-    delete tab.dataset.growth;
-    tab.removeAttribute("title");
-    tab.setAttribute("aria-label", label);
-  }
-}
-
 function renderArchiveTabs() {
   const tabs = getAvailableArchives().map((archive) => {
     const key = normalizeTarget(archive?.archive_key);
@@ -1261,15 +1079,6 @@ function renderArchiveTabs() {
     tab.setAttribute("role", "tab");
     tab.href = buildArchiveHref(key);
     tab.textContent = ARCHIVE_TAB_LABELS[key] || String(archive.display_name || key);
-    const short = { "dcinside-singularity": "특갤", "dcinside-agent-stack": "에활갤",
-      "fmkorea-munich": "뮌헨", "game-news": "게임", "ai-practice": "AI 실전" }[key];
-    if (short) {
-      tab.setAttribute("aria-label", tab.textContent.includes(short) ? tab.textContent : short + " · " + tab.textContent);
-      tab.setAttribute("data-short", short);
-      tab.dataset.boardKey = key;
-      tab.dataset.tabLabel = tab.getAttribute("aria-label");
-      renderTabGrowth(tab, archive);
-    }
     tab.setAttribute("aria-controls", "archive-board");
     tab.setAttribute("aria-selected", String(key === state.target));
     tab.tabIndex = key === state.target ? 0 : -1;
@@ -1373,14 +1182,6 @@ function render() {
     void loadFeedbackState(view.posts);
   }
   renderResultStatus(view);
-  if (reading) {
-    const active = filteredArchiveRequest() || (state.excludedArchiveKeys.size > 0 && canUseArchiveFilter());
-    elements.filterToggleLabel.textContent = active
-      ? "검색·필터 적용 중" : "검색·필터";
-    elements.resultCount.classList.toggle("is-duplicate-total", !active &&
-      state.target !== AI_PRACTICE_TARGET && state.target !== FAVORITES_TARGET && !state.archive?.error);
-    updateReadingSummary();
-  }
   if (state.target === AI_PRACTICE_TARGET) elements.resultCount.textContent += " · 새로 추가된 순";
   renderPagination(view.pagination);
   restoreArchiveTabFocus();
@@ -1434,17 +1235,6 @@ function getLocalViewModel() {
 
       if (state.subject && normalizeSubject(post.subject) !== state.subject) {
         return false;
-      }
-      if (state.period) {
-        const at = state.target === AI_PRACTICE_TARGET ? post.first_published_at : post.created_at;
-        if (!at || (state.period.start && at < state.period.start) || (state.period.end && at >= state.period.end)) {
-          return false;
-        }
-      }
-      if (state.target === AI_PRACTICE_TARGET && state.material) {
-        if (state.material === "no-issues") {
-          if (isGitHubIssue(post)) return false;
-        } else if (post.content_kind !== state.material) return false;
       }
 
       if (
@@ -1597,7 +1387,6 @@ function normalizePagination(rawPagination, filteredPosts, visibleCount) {
     ...(rawPagination?.bounded_scan ? {
       bounded_scan: true,
       last_page: normalizeNonNegativeNumber(rawPagination.last_page, 0),
-      ...(rawPagination.scan_window ? { scan_window: rawPagination.scan_window } : {}),
     } : {}),
   };
 }
@@ -1650,9 +1439,6 @@ function renderSummary(view) {
   }
 
   elements.summaryTotal.textContent = numberFormatter.format(view.totalPosts);
-  if (elements.refreshList) {
-    elements.refreshList.hidden = state.target === FAVORITES_TARGET || state.dataSource === "unavailable";
-  }
   elements.summaryLatest.textContent = formatDateTime(
     summary.latest_seen_at || findLatestSeenAt(state.archive?.posts)
   );
@@ -1721,9 +1507,6 @@ function renderTopicPanel() {
       const source = document.createElement("a");
       source.className = "topic-source";
       source.href = getSafeHttpUrl(representative.post_url);
-      const id = representative.post_id ?? state.archive?.posts?.find(post =>
-        post.post_url === representative.post_url)?.post_id;
-      if (Number.isSafeInteger(id) && id > 0) source.setAttribute("data-open-post", String(id));
       source.target = "_blank";
       source.rel = "noopener noreferrer";
       source.title = String(representative.title);
@@ -2691,10 +2474,6 @@ function createTitleCell(post, summaryId = "") {
       "aria-label",
       articleMode ? `${title}, 원문 열기` : `${title}, 댓글 ${comments}개, 원문 열기`
     );
-    if (reading && Number.isSafeInteger(post.post_id) && post.post_id > 0) {
-      content.dataset.openPost = String(post.post_id);
-      showReadingStatus(content, reading.status(state.target, post));
-    }
   }
 
   const titleText = document.createElement("span");
@@ -2756,10 +2535,6 @@ function articlePublicationDate(post) {
   return formatPostDate(post.created_at);
 }
 
-function isGitHubIssue(post) {
-  return /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+/u.test(String(post?.post_url || ""));
-}
-
 function createAiPracticeSummary(post, summaryId) {
   const row = document.createElement("div");
   row.id = summaryId;
@@ -2791,7 +2566,6 @@ function createAiPracticeSummary(post, summaryId) {
     link.target = "_blank";
     link.rel = "noreferrer noopener";
     link.textContent = "원문 읽기 ↗";
-    if (Number.isSafeInteger(post.post_id) && post.post_id > 0) link.dataset.openPost = String(post.post_id);
     cell.append(link);
   }
   const published = document.createElement("span");
@@ -2920,16 +2694,6 @@ function renderBoardState(message, actionLabel, action) {
   elements.posts.append(row);
 }
 
-function formatScanWindow(span, hits) {
-  if (!Number.isSafeInteger(span?.count) || span.count < 1 || span.count > 512 || span.count < hits) return "";
-  const { from, to, count } = span;
-  const tally = `${numberFormatter.format(count)}개 중 ${numberFormatter.format(hits)}개 일치`;
-  if (![from, to].every(day => typeof day === "string" && /^\d{4}-\d\d-\d\d$/u.test(day)) || from > to) return tally;
-  const day = (value, index) => value.slice(index).replaceAll("-", ".");
-  const end = from === to ? "" : `~${day(to, from.slice(0, 4) === to.slice(0, 4) ? 5 : 2)}`;
-  return `${day(from, 2)}${end} · ${tally}`;
-}
-
 function renderResultStatus(view) {
   const total = numberFormatter.format(view.totalPosts);
   const { visible_from: from, visible_to: to } = view.pagination;
@@ -2947,12 +2711,11 @@ function renderResultStatus(view) {
     elements.resultCount.textContent = hasActivePostFilters()
       ? `조건에 맞는 글 · 전체 저장 글 ${total}개`
       : `저장된 글 ${total}개`;
-    const scanned = formatScanWindow(view.pagination.scan_window, view.posts.length);
-    elements.rangeSummary.textContent = scanned || (view.posts.length
+    elements.rangeSummary.textContent = view.posts.length
       ? `이 구간에서 ${numberFormatter.format(view.posts.length)}개 표시`
       : view.pagination.has_next || view.pagination.has_previous
         ? "이 구간에는 조건에 맞는 글이 없습니다. 이전·다음 구간을 확인해 주세요."
-        : "조건에 맞는 글이 없습니다.");
+        : "조건에 맞는 글이 없습니다.";
     return;
   }
 
@@ -3120,12 +2883,6 @@ function restoreArchiveTabFocus() {
   }
 
   state.focusArchiveTabAfterLoad = false;
-  // After switching from deep in a list, show the new board from its
-  // heading. A switch at the top should leave the masthead in view.
-  const navigation = elements.archiveTabs.parentElement;
-  if (elements.archiveTitle.getBoundingClientRect().top < navigation.getBoundingClientRect().bottom) {
-    elements.archiveTitle.scrollIntoView({ block: "start" });
-  }
   const selectedTab = elements.archiveTabs.querySelector('[role="tab"][aria-selected="true"]');
   selectedTab?.focus({ preventScroll: true });
 }
@@ -3281,9 +3038,6 @@ function goToCursor(cursor, page) {
 }
 
 function comparePosts(left, right) {
-  if (state.sortBy === "added") {
-    return normalizePositiveNumber(right.post_id, 0) - normalizePositiveNumber(left.post_id, 0);
-  }
   if (state.sortBy === "first_published_at") {
     return compareDate(right.first_published_at, left.first_published_at)
       || normalizePositiveNumber(right.post_id, 0) - normalizePositiveNumber(left.post_id, 0);
@@ -3319,42 +3073,6 @@ function compareExternalId(left, right) {
 }
 
 function bindEvents() {
-  let refreshTimer;
-  elements.refreshList?.addEventListener("click", async () => {
-    if (state.activeRequest || state.initializingFilters || state.target === FAVORITES_TARGET) return;
-    window.clearTimeout(refreshTimer);
-    elements.refreshList.removeAttribute("data-done");
-    elements.refreshNote.textContent = "";
-    elements.refreshList.setAttribute("aria-busy", "true");
-    try {
-      if (await loadArchive({ refresh: true })) {
-        elements.refreshList.setAttribute("data-done", "");
-        elements.refreshNote.textContent = "현재 목록을 다시 확인했습니다.";
-        refreshTimer = window.setTimeout(() => {
-          elements.refreshList.removeAttribute("data-done");
-          elements.refreshNote.textContent = "";
-        }, 1800);
-      }
-    } finally {
-      elements.refreshList.removeAttribute("aria-busy");
-    }
-  });
-  bindReadingControls();
-  elements.periodApply?.addEventListener("click", () => applyPeriod(false));
-  elements.periodPresets?.addEventListener("click", event => {
-    const button = event.target.closest("button[data-days]");
-    if (button) applyRecentPeriod(Number(button.dataset.days));
-  });
-  elements.periodClear?.addEventListener("click", () => applyPeriod(true));
-  elements.periodChip?.addEventListener("click", () => {
-    applyPeriod(true);
-    elements.filterToggle.focus({ preventScroll: true });
-  });
-  elements.aiMaterial?.addEventListener("change", scheduleFilterUpdate);
-  elements.addedOrder?.addEventListener("click", () => {
-    elements.sortSelect.value = elements.sortSelect.value === "added" ? defaultSortForTarget() : "added";
-    scheduleFilterUpdate();
-  });
   elements.searchInput.addEventListener("compositionstart", handleSearchCompositionStart);
   elements.searchInput.addEventListener("compositionend", handleSearchCompositionEnd);
   elements.searchInput.addEventListener("input", () => {
@@ -3504,44 +3222,7 @@ function handleSearchCompositionEnd(event) {
   handleFilterControlUpdate(event);
 }
 
-// A range can take two date-picker changes. Only an explicit application
-// commits it, even when another filter is debouncing or identity is loading.
-let periodEditing = false;
-let pendingPeriod;
-
-function applyRecentPeriod(days, now = Date.now()) {
-  if (![1, 7, 30].includes(days)) return;
-  elements.periodFrom.value = koreanArchiveDate(now - (days - 1) * 86_400_000);
-  elements.periodTo.value = koreanArchiveDate(now);
-  applyPeriod(false);
-}
-
-function applyPeriod(clear) {
-  const { periodFrom: from, periodTo: to, periodError: error } = elements;
-  if (clear) from.value = to.value = "";
-  const value = archivePeriod(new URLSearchParams({ from: from.value, to: to.value }));
-  if (!from.validity.valid || !to.validity.valid || value === false) {
-    const reversed = from.value && to.value && from.value > to.value;
-    error.textContent = reversed ? "종료일은 시작일과 같거나 더 늦어야 합니다." : "입력한 날짜를 확인해 주세요.";
-    (reversed || from.validity.valid ? to : from).focus();
-    return;
-  }
-  error.textContent = "";
-  pendingPeriod = value;
-  periodEditing = true;
-  if (value) {
-    setFiltersExpanded(false);
-    elements.filterToggle.focus();
-  }
-  scheduleFilterUpdate();
-}
-
 function handleFilterControlUpdate(event) {
-  if (event.target && (event.target === elements.periodFrom || event.target === elements.periodTo)) {
-    periodEditing = true;
-    elements.periodError.textContent = "";
-    return;
-  }
   if (event.target?.matches?.("input[data-archive-filter-key]")) {
     state.pendingArchiveFilterSave = true;
   }
@@ -3560,8 +3241,6 @@ function setFiltersExpanded(expanded) {
 
 function cancelFilterUpdate() {
   window.clearTimeout(state.filterTimer);
-  pendingPeriod = undefined;
-  periodEditing = false;
   state.filtersEdited = false;
   state.pendingArchiveFilterSave = false;
 }
@@ -3570,13 +3249,7 @@ function commitFilterControls({ readExclusions = true } = {}) {
   const previousKey = archiveFilterKey();
   const previousCursor = state.cursor;
   state.filtersEdited = false;
-  if (pendingPeriod !== undefined) {
-    state.period = pendingPeriod;
-    pendingPeriod = undefined;
-    periodEditing = false;
-  }
   readStateFromControls({ readExclusions });
-  syncAddedOrder();
   if (archiveFilterKey() === previousKey) {
     // Blur and whitespace-only edits preserve the current page.
     state.cursor = previousCursor;
@@ -4056,7 +3729,6 @@ function archiveSearchError(value) {
 function readStateFromControls({ readExclusions = true } = {}) {
   if (!searchComposing) state.search = String(elements.searchInput.value || "").trim();
   state.subject = normalizeSubject(elements.subjectSelect.value);
-  state.material = elements.aiMaterial?.value || "";
   state.minUpvotes = normalizeNonNegativeNumber(elements.upvotesInput.value, 0);
   state.minComments = normalizeNonNegativeNumber(elements.commentsInput.value, 0);
   state.sortBy = VALID_SORTS.has(elements.sortSelect.value)
@@ -4070,12 +3742,6 @@ function readStateFromControls({ readExclusions = true } = {}) {
 }
 
 function writeStateToControls() {
-  syncAddedOrder();
-  if (elements.periodFrom && !periodEditing) {
-    elements.periodFrom.value = state.period?.from || "";
-    elements.periodTo.value = state.period?.to || "";
-    elements.periodError.textContent = "";
-  }
   if (!searchComposing) elements.searchInput.value = state.search;
   setSubjectControlValue(state.subject);
   elements.upvotesInput.value = String(state.minUpvotes);
@@ -4124,8 +3790,6 @@ function hydrateStateFromUrl() {
   const sortBy = params.get("sort") || defaultSortForTarget();
   state.search = String(params.get("q") || "").trim();
   state.subject = normalizeSubject(params.get("subject"));
-  state.material = params.getAll("material").length === 1 ? params.get("material") : "";
-  state.period = archivePeriod(params) || null;
   state.topicId = normalizePositiveNumber(params.get("topic"), 0);
   state.minUpvotes =
     minUpvotes === null
@@ -4137,12 +3801,19 @@ function hydrateStateFromUrl() {
   state.pageSize = VALID_PAGE_SIZES.has(pageSize) ? pageSize : DEFAULT_STATE.pageSize;
   state.cursor = String(params.get("cursor") || "").trim().slice(0, 8192);
   state.rankJump = params.get("jump") === "1" && !state.cursor;
+  // Old bookmarks with a retired filter cannot reuse that result set's cursor.
+  if (!VALID_SORTS.has(sortBy) || RETIRED_FILTER_KEYS.some(key => params.has(key))) {
+    state.page = 1;
+    state.cursor = "";
+    state.rankJump = false;
+  }
   normalizeContentState();
   updatePageMetadata();
 }
 
 function syncStateToUrl({ replace = true } = {}) {
   const url = new URL(window.location.href);
+  for (const key of RETIRED_FILTER_KEYS) url.searchParams.delete(key);
   if (Object.hasOwn(ARCHIVE_PATHS, state.target)) {
     url.pathname = buildArchiveHref(state.target);
     url.searchParams.delete("target");
@@ -4150,9 +3821,6 @@ function syncStateToUrl({ replace = true } = {}) {
   const values = {
     q: state.search || null,
     subject: state.subject || null,
-    material: state.material || null,
-    from: state.period?.from || null,
-    to: state.period?.to || null,
     topic: state.topicId || null,
     min_upvotes:
       state.minUpvotes === DEFAULT_STATE.minUpvotes ? null : state.minUpvotes,

@@ -145,15 +145,11 @@ function articlePublicationDate(post) {
   return formatDate(post.created_at, date).replaceAll("-", ".");
 }
 
-function openingAttribute(post) {
-  return Number.isSafeInteger(post.post_id) && post.post_id > 0 ? ` data-open-post="${post.post_id}"` : "";
-}
-
 function renderAiSummary(post, id, url) {
   const summary = escapeHtml(String(post.summary || "").replace(/\s+/g, " ").trim());
   const original = post.archive_key === "ai-practice" && post.original_title ? `<dl class="ai-summary-metadata"><dt>${post.evidence_level === "introduction" ? "소개 원제" : "원제"}</dt><dd>${escapeHtml(post.original_title)}</dd></dl>` : "";
   const published = `<span class="article-summary-date">발행일 ${escapeHtml(articlePublicationDate(post))}</span>`;
-  return `<div class="ai-summary-row" role="row" id="${id}" hidden><div class="ai-summary-content" role="cell" aria-labelledby="${id}-toggle"><p class="ai-summary-text">${summary}</p>${original}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"${openingAttribute(post)}>원문 읽기 ↗</a>` : ""}${published}</div></div>`;
+  return `<div class="ai-summary-row" role="row" id="${id}" hidden><div class="ai-summary-content" role="cell" aria-labelledby="${id}-toggle"><p class="ai-summary-text">${summary}</p>${original}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener">원문 읽기 ↗</a>` : ""}${published}</div></div>`;
 }
 
 function renderPosts(payload, page) {
@@ -178,7 +174,7 @@ function renderPosts(payload, page) {
     const summaryId = `ai-summary-ssr-${index + 1}`;
     const toggle = hasSummary ? `<button type="button" id="${summaryId}-toggle" class="ai-summary-toggle" aria-label="${escapeHtml(title)}, 요약과 원문 정보" aria-expanded="false" aria-controls="${summaryId}"><span class="ai-summary-label">요약</span></button>` : "";
     const titleCell = `<span class="board-cell cell-title${hasSummary ? " cell-title-with-summary" : ""}" role="cell">${url
-      ? `<a class="post-title-content" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"${openingAttribute(post)} title="${escapeHtml(title)}" aria-label="${escapeHtml(article ? `${title}, 원문 열기` : `${title}, 댓글 ${comments}개, 원문 열기`)}">${titleContent}</a>`
+      ? `<a class="post-title-content" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener" title="${escapeHtml(title)}" aria-label="${escapeHtml(article ? `${title}, 원문 열기` : `${title}, 댓글 ${comments}개, 원문 열기`)}">${titleContent}</a>`
       : `<span class="post-title-content">${titleContent}</span>`}${toggle}</span>`;
     const dateLabel = article ? articlePublicationDate(post) : formatDate(post.created_at, date).replaceAll("-", ".");
     const dateTitle = !article && communityDateLabel(post);
@@ -203,7 +199,7 @@ function renderTopics(trends) {
     const representative = Array.isArray(topic.representative_posts)
       ? topic.representative_posts.find(post => String(post?.title || "").trim() && safeUrl(post?.post_url)) : null;
     const source = representative
-      ? `<a class="topic-source" href="${escapeHtml(safeUrl(representative.post_url))}" target="_blank" rel="noopener noreferrer" ${openingAttribute(representative)} title="${escapeHtml(representative.title)}">대표 글: ${escapeHtml(representative.title)}</a>` : "";
+      ? `<a class="topic-source" href="${escapeHtml(safeUrl(representative.post_url))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(representative.title)}">대표 글: ${escapeHtml(representative.title)}</a>` : "";
     return `<article class="topic-entry"><button class="topic-item" type="button" data-topic-id="${id}" aria-pressed="false" aria-label="${escapeHtml(`${label}, ${posts}개 글`)}"><span class="topic-label">${escapeHtml(label)}</span><span class="topic-count">(${posts}개)</span></button>${source}</article>`;
   }).join("");
 }

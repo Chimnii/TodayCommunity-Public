@@ -61,7 +61,7 @@ function harness(fetchImpl = async () => { throw new Error("Unexpected request")
   return { ...api, document, window, nodes };
 }
 
-test("community dates and last updates use the same Seoul day as the server and date filter", () => {
+test("community dates and last updates use the same Seoul day as the server", () => {
   const h = harness();
   const rollover = "2026-12-31T15:00:00Z";
   assert.equal(h.formatPostDate("2026-12-31T14:59:59Z"), "26.12.31");
@@ -284,36 +284,6 @@ test("URL restoration keeps the AI target, query, subject and sequential page st
   assert.equal(h.state.cursor, "next");
   assert.equal(h.document.title, "AI 실전 사례 모음 | 오늘의 커뮤니티");
   assert.equal(h.state.sortBy, "first_published_at");
-});
-
-test("AI material selector follows history, ordinary filters, local data and archive switches", () => {
-  const h = harness();
-  h.state.dataSource = "local";
-  h.state.archive.posts = [
-    { ...sample, post_id: 1, post_url: "https://github.com/sample/project/issues/100" },
-    { ...sample, post_id: 2, content_kind: "reference", post_url: "https://github.com/sample/project/discussions/101" },
-    { ...sample, post_id: 3, content_kind: "reference", post_url: "https://example.org/posts/issues/102" },
-    { ...sample, post_id: 4, subject: "모델 협의" },
-  ];
-  for (const [kind, ids] of [["experience", [1]], ["reference", [2, 3]], ["no-issues", [2, 3]]]) {
-    h.window.location.href = `https://todaycommunity.chiment.kr/ai-practice?material=${kind}&subject=생활+비서&q=weekly`;
-    h.hydrateStateFromUrl();
-    h.applyContentKindMode();
-    assert.equal(h.elements.aiMaterial.hidden, false);
-    assert.equal(h.elements.aiMaterial.value, kind);
-    assert.equal(new URL(h.buildApiUrl(), h.window.location.href).searchParams.get("material"), kind);
-    assert.deepEqual(Array.from(h.getLocalViewModel().posts, p => p.post_id).sort(), ids);
-    h.syncStateToUrl();
-    assert.equal(new URL(h.window.location.href).searchParams.get("material"), kind);
-  }
-  h.state.target = "game-news";
-  h.normalizeContentState();
-  h.applyContentKindMode();
-  h.syncStateToUrl();
-  assert.equal(h.elements.aiMaterial.hidden, true);
-  assert.equal(h.state.material, "");
-  assert.doesNotMatch(h.buildApiUrl(), /material=/u);
-  assert.doesNotMatch(h.window.location.href, /material=/u);
 });
 
 test("AI default API and history use first-publication sorting without changing displayed source dates", () => {

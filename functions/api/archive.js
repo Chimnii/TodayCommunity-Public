@@ -1,5 +1,4 @@
 import { rankStateSql, readRankedPage } from "../_archive-rank.js";
-import { archivePeriod, koreanArchiveDate } from "../../dashboard/archive-routes.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
@@ -29,7 +28,6 @@ const TARGET_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TOPIC_TREND_STATES = new Set(["new", "rising", "active"]);
 
 const SORT_COLUMNS = {
-  added: "id",
   created_at: "created_at",
   first_published_at: "first_published_at",
   upvotes: "upvotes",
@@ -199,7 +197,7 @@ function normalizeSubjectOptions(rawValue) {
     .slice(0, MAX_SUBJECT_OPTIONS);
 }
 
-function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId, material) {
+function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) {
   const clauses = [];
   const bindings = [];
 
@@ -216,13 +214,6 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId, 
   if (subject) {
     clauses.push("subject = ?");
     bindings.push(subject);
-  }
-
-  if (material === "no-issues") {
-    clauses.push("post_url NOT GLOB 'https://github.com/*/*/issues/[0-9]*'");
-  } else if (material) {
-    clauses.push("content_kind = ?");
-    bindings.push(material);
   }
 
   if (query) {
@@ -261,7 +252,6 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId, 
 function buildOrderClause(sort, direction = "next", id = "id") {
   const primaryColumn = SORT_COLUMNS[sort] ?? SORT_COLUMNS.created_at;
   const order = direction === "previous" ? "ASC" : "DESC";
-  if (sort === "added") return `${id} ${order}`;
   if (isDateSort(primaryColumn)) {
     return `${primaryColumn} ${order}, ${id} ${order}`;
   }
@@ -279,8 +269,6 @@ function buildCacheKey(
     minComments,
     subject,
     topicId,
-    material,
-    period,
     sort,
     excludedArchives,
     cursor,
@@ -298,9 +286,6 @@ function buildCacheKey(
     min_upvotes: String(minUpvotes),
     min_comments: String(minComments),
     subject,
-    material,
-    from: period?.from,
-    to: period?.to,
     topic: topicId ? String(topicId) : "",
     sort,
     cursor,
@@ -318,8 +303,8 @@ function buildCacheKey(
   return new Request(cacheUrl.toString(), { method: "GET" });
 }
 
-function hasPostFilters({ query, minUpvotes, minComments, subject, topicId, material }) {
-  return Boolean(query || minUpvotes > 0 || minComments > 0 || subject || topicId > 0 || material);
+function hasPostFilters({ query, minUpvotes, minComments, subject, topicId }) {
+  return Boolean(query || minUpvotes > 0 || minComments > 0 || subject || topicId > 0);
 }
 
 function selectStatsRows(rows, target, excludedArchives) {
@@ -362,8 +347,6 @@ function cursorFilterSignature({
   minComments,
   subject,
   topicId,
-  material,
-  period,
   sort,
   excludedArchives,
 }) {
@@ -376,8 +359,6 @@ function cursorFilterSignature({
     minComments,
     subject,
     topicId,
-    ...(material ? { material } : {}),
-    ...(period ? { from: period.from, to: period.to } : {}),
     sort,
     excludedArchives: [...excludedArchives].sort(),
   });
@@ -410,7 +391,7 @@ function decodeCursor(rawValue, expectedSignature, sort) {
     const binary = atob(padded);
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
     const payload = JSON.parse(new TextDecoder().decode(bytes));
-    const expectedKeyLength = sort === "added" ? 1 : isDateSort(sort) ? 2 : 3;
+    const expectedKeyLength = isDateSort(sort) ? 2 : 3;
     if (
       payload?.version !== 1 ||
       !["next", "previous"].includes(payload.direction) ||
@@ -426,10 +407,6 @@ function decodeCursor(rawValue, expectedSignature, sort) {
     }
 
     const id = Number(payload.key.at(-1));
-    if (sort === "added") {
-      if (!Number.isSafeInteger(id) || id < 1 || id !== payload.key[0]) return false;
-      return { direction: payload.direction, page: payload.page, key: [id], inclusive: payload.inclusive === true };
-    }
     const createdAt = String(payload.key.at(-2) || "");
     const metric = isDateSort(sort) ? null : Number(payload.key[0]);
     if (
@@ -452,28 +429,7 @@ function decodeCursor(rawValue, expectedSignature, sort) {
   }
 }
 
-function buildCursorBoundary(sort, cursor, period) {
-  if (period) {
-    const clauses = [];
-    const bindings = [];
-    const column = SORT_COLUMNS[sort];
-    // A validated cursor already enforces one side. Two lower or upper
-    // bounds on the same index can make SQLite rescan prior pages.
-    if (period.start && cursor?.direction !== "previous") {
-      clauses.push(`posts.${column} >= ?`);
-      bindings.push(period.start);
-    }
-    if (period.end && cursor?.direction !== "next") {
-      clauses.push(`posts.${column} < ?`);
-      bindings.push(period.end);
-    }
-    if (cursor) {
-      const tuple = buildCursorBoundary(sort, cursor);
-      clauses.push(tuple.sql);
-      bindings.push(...tuple.bindings);
-    }
-    return { sql: clauses.join(" AND "), bindings };
-  }
+function buildCursorBoundary(sort, cursor) {
   if (!cursor) {
     return { sql: "", bindings: [] };
   }
@@ -498,7 +454,6 @@ function buildCursorBoundary(sort, cursor, period) {
 
 function cursorKeyForRow(row, sort) {
   const id = Number(row.cursor_id);
-  if (sort === "added") return [id];
   const createdAt = String(row.created_at || "");
   return isDateSort(sort)
     ? [String(row[SORT_COLUMNS[sort]] || ""), id]
@@ -515,77 +470,6 @@ function makeCursor(direction, page, row, sort, signature, inclusive = false) {
     key: cursorKeyForRow(row, sort),
     ...(inclusive ? { inclusive: true } : {}),
   });
-}
-
-// SQLite merges sorted ID groups, with at most 256 IDs per partial sort.
-// Only live, public rows in the requested archive can become boundaries.
-// Do not expose a stored ID list or a client's local reading history.
-function addedWindow(archives, at, direction, limit, selection, probe = false) {
-  const bindings = [];
-  const asc = direction === "previous";
-  const order = asc ? "ASC" : "DESC";
-  const op = asc ? ">" : "<";
-  if (!archives.length) return { sql: `SELECT ${selection} FROM posts WHERE 0`, bindings };
-  // Bound the rowid seek even if a formerly busy board goes quiet.
-  if (probe) {
-    const edge = at ? "?" : `(SELECT ${asc ? "MIN" : "MAX"}(id) FROM posts)`;
-    if (at) bindings.push(at.key[0], at.key[0]);
-    bindings.push(...archives);
-    return { bindings, sql: `SELECT ${selection} FROM posts NOT INDEXED
-      WHERE id ${asc ? "<" : ">"} ${edge} ${asc ? "+" : "-"} 1024
-        ${at ? `AND id ${op}${at.inclusive ? "=" : ""} ?` : ""}
-        AND status='active' AND archive_key IN (
-          SELECT archive_key FROM archives WHERE is_public=1 AND archive_key IN (${archives.map(() => "?").join(",")})
-        ) ORDER BY id ${order} LIMIT ${limit}` };
-  }
-  const branches = archives.map(key => {
-    bindings.push(key);
-    if (at) bindings.push(Math.floor(at.key[0] / 256), at.key[0]);
-    bindings.push(key);
-    return `SELECT b.bucket AS part, posts.id AS lookup_id
-      FROM archive_arrival_groups b CROSS JOIN json_each(b.ids) j
-      CROSS JOIN posts ON posts.id=j.value
-      WHERE b.archive_key=? AND posts.status='active' AND posts.archive_key=b.archive_key
-        AND b.bucket=posts.id/256 AND j.key=CAST(posts.id%256 AS TEXT)
-        ${at ? `AND b.bucket ${op}= ? AND posts.id ${op}${at.inclusive ? "=" : ""} ?` : ""}
-        AND EXISTS(SELECT 1 FROM archives WHERE archive_key=? AND is_public=1)`;
-  });
-  return { bindings, sql: `SELECT ${selection} FROM posts WHERE posts.id IN (
-    SELECT lookup_id FROM (${branches.join(" UNION ALL ")}
-      ORDER BY part ${order},lookup_id ${order} LIMIT ${limit})
-    ) ORDER BY posts.id ${order} LIMIT ${limit}` };
-}
-
-// A late addition can be outside the first page even on the day it arrives.
-// Unpack at most one 256-ID directory per board inside the Worker. The
-// directory also indexes hidden posts and must never reach the response.
-function arrivalHead(row) {
-  if (!row.reading_bucket) return null;
-  try {
-    const [bucket, slots] = JSON.parse(row.reading_bucket);
-    if (!Number.isSafeInteger(bucket) || bucket < 0 || !slots || typeof slots !== "object" || Array.isArray(slots)) return null;
-    let id = 0;
-    for (const [slot, value] of Object.entries(slots)) {
-      if (!Number.isSafeInteger(value) || value <= 0 || Math.floor(value / 256) !== bucket ||
-          String(value % 256) !== slot) return null;
-      id = Math.max(id, value);
-    }
-    return id || null;
-  } catch {
-    return null;
-  }
-}
-
-function scanWindow(rows, through, sort) {
-  // Stop at the actual cursor boundary. Lookahead rows and earlier windows
-  // visited during a quick jump do not belong to this page.
-  const count = through ? rows.indexOf(through) + 1 : 0;
-  if (!count || !isDateSort(sort)) return { count };
-  const column = SORT_COLUMNS[sort];
-  const first = koreanArchiveDate(Date.parse(rows[0][column]));
-  const last = koreanArchiveDate(Date.parse(through[column]));
-  if (!first || !last) return { count };
-  return { count, from: first < last ? first : last, to: first < last ? last : first };
 }
 
 // A quick number denotes the same bounded windows as following Next. When
@@ -648,7 +532,6 @@ function publicTopicTrends(snapshot, itemRows) {
       .filter((post) => post && typeof post === "object")
       .slice(0, 2)
       .map((post) => ({
-        ...(Number.isSafeInteger(post.post_id) && post.post_id > 0 ? { post_id: post.post_id } : {}),
         external_post_id: String(post.external_post_id ?? ""),
         title: String(post.title ?? ""),
         post_url: String(post.post_url ?? ""),
@@ -737,14 +620,14 @@ async function loadLegacyTopicTrends(db, archiveKey) {
                  (
                    SELECT json_group_array(
                      json_object(
-                       'post_id', representative.post_id, 'external_post_id', representative.external_post_id,
+                       'external_post_id', representative.external_post_id,
                        'title', representative.title,
                        'post_url', representative.post_url,
                        'created_at', representative.created_at
                      )
                    )
                    FROM (
-                     SELECT post.id AS post_id, post.external_post_id, post.title, post.post_url,
+                     SELECT post.external_post_id, post.title, post.post_url,
                             post.created_at
                      FROM community_topic_snapshot_representatives AS link
                      INNER JOIN posts AS post ON post.id = link.post_id
@@ -943,11 +826,6 @@ export async function onRequestGet(context) {
     if (subject === null) {
       return jsonResponse({ error: "Subject filter must be 100 characters or fewer." }, 400);
     }
-    const material = url.searchParams.get("material") || "";
-    if (url.searchParams.getAll("material").length > 1 ||
-        (material && (target !== AI_PRACTICE_TARGET || !["experience", "reference", "no-issues"].includes(material)))) {
-      return jsonResponse({ error: "Invalid AI practice material filter." }, 400);
-    }
     const topicId = normalizeTopicId(url.searchParams.get("topic"));
     if (topicId === null) {
       return jsonResponse({ error: "Topic filter must be a positive integer." }, 400);
@@ -969,19 +847,13 @@ export async function onRequestGet(context) {
       return jsonResponse({ error: "First publication ordering requires the AI practice target." }, 400);
     }
     const sort = Object.hasOwn(SORT_COLUMNS, requestedSort) ? requestedSort : defaultSort;
-    const period = archivePeriod(url.searchParams);
-    if (period === false || (period && sort !== defaultSort)) {
-      return jsonResponse({ error: "Invalid archive date range or ordering." }, 400);
-    }
-    const matchCandidates = hasPostFilters({
+    const filteredMode = hasPostFilters({
       query,
       minUpvotes,
       minComments,
       subject,
       topicId,
-      material,
     });
-    const filteredMode = matchCandidates || Boolean(period);
     const signature = cursorFilterSignature({
       target,
       pageSize,
@@ -990,15 +862,12 @@ export async function onRequestGet(context) {
       minComments,
       subject,
       topicId,
-      material,
-      period,
       sort,
       excludedArchives,
     });
     const rawCursor = String(url.searchParams.get("cursor") || "").trim();
     const cursor = decodeCursor(rawCursor, signature, sort);
-    if (cursor === false || (cursor && (cursor.page > maxPage ||
-        (period?.start && cursor.key[0] < period.start) || (period?.end && cursor.key[0] >= period.end)))) {
+    if (cursor === false || (cursor && cursor.page > maxPage)) {
       return jsonResponse({ error: "Archive cursor is invalid or expired." }, 400);
     }
     const seekRaw = url.searchParams.get("seek");
@@ -1034,8 +903,6 @@ export async function onRequestGet(context) {
         minComments,
         subject,
         topicId,
-        material,
-        period,
         sort,
         excludedArchives,
         cursor: rawCursor,
@@ -1068,18 +935,11 @@ export async function onRequestGet(context) {
       if (edgeCache) await storePublicCache(edgeCache, cacheKey, response.clone(), context);
       return response;
     }
-    const readHeads = !filteredMode && !cursor && requestedPage === 1 && sort === "created_at";
-    const headScope = !allArchives ? "archive.archive_key = ?" : excludedArchives.length
-      ? `archive.archive_key NOT IN (${excludedArchives.map(() => "?").join(",")})` : "1";
-    let statsStatement = db
+    const statsStatement = db
       .prepare(
         `
         SELECT archive.archive_key, archive.display_name, archive.description,
                archive.content_kind, archive.display_order, archive.updated_at,
-               ${readHeads ? `CASE WHEN ${headScope} THEN (
-                 SELECT json_array(b.bucket,json(b.ids)) FROM archive_arrival_groups b
-                 WHERE b.archive_key=archive.archive_key ORDER BY b.bucket DESC LIMIT 1
-               ) END AS reading_bucket,` : ""}
                ${rankEligible && !rankRequested ? "(SELECT mode FROM archive_rank_state WHERE id = 1) AS rank_mode," : ""}
                COALESCE(stats.active_post_count, 0) AS active_post_count,
                COALESCE(stats.latest_seen_at, '') AS latest_seen_at,
@@ -1092,9 +952,6 @@ export async function onRequestGet(context) {
         ORDER BY archive.display_order ASC, archive.archive_key ASC
         `
       );
-    if (readHeads && (!allArchives || excludedArchives.length)) {
-      statsStatement = statsStatement.bind(...(allArchives ? excludedArchives : [target]));
-    }
     const [statsResult, rankState] = rankRequested
       ? await db.batch([statsStatement, db.prepare(rankStateSql)])
       : [await statsStatement.all()];
@@ -1131,8 +988,7 @@ export async function onRequestGet(context) {
     const reversePage = !rankRequested && !cursor && !filteredMode && page > 1 && reverseOffset < offset;
     const direction = cursor?.direction ?? (reversePage ? "previous" : "next");
     const visibleLimit = reversePage ? Math.min(pageSize, Math.max(0, totalPosts - offset)) : pageSize;
-    const shallowSkip = !rankRequested && (sequentialMode || sort === "added") && !filteredMode && !cursor
-      ? (reversePage ? reverseOffset : offset) : 0;
+    const shallowSkip = !rankRequested && sequentialMode && !filteredMode && !cursor && !reversePage ? offset : 0;
     const candidateLimit = filteredMode ? MAX_SCAN_ROWS : shallowSkip + visibleLimit + 1;
     const communityArchive = archive.content_kind === "community";
     if (!communityArchive && topicId > 0) {
@@ -1241,7 +1097,6 @@ export async function onRequestGet(context) {
     let batchResults;
     let rankedRevision;
     let filterStatement;
-    let probeArrivals = false;
     let firstLimit = candidateLimit;
     if (rankRequested) {
       const ranked = await readRankedPage(db, relevantStatsRows.map(row => row.archive_key),
@@ -1253,22 +1108,15 @@ export async function onRequestGet(context) {
       totalPosts = ranked.total;
       exactTotalPages = Math.ceil(totalPosts / pageSize);
       offset = (page - 1) * pageSize;
-    } else if (sequentialMode || sort === "added") {
-      const filter = buildCandidateFilter(query, minUpvotes, minComments, subject, topicId, material);
+    } else if (sequentialMode) {
+      const filter = buildCandidateFilter(query, minUpvotes, minComments, subject, topicId);
       // SQLite merges the ordered archive index scans up to one shared limit. Private and
       // excluded rows must never become an exposed continuation boundary.
       const candidateArchives = allArchives ? relevantStatsRows.map((row) => row.archive_key) : [target];
-      const order = buildOrderClause(sort, direction, matchCandidates ? "id" : "cursor_id");
-      const selection = matchCandidates ? columns.replace("id AS cursor_id", "id") : columns;
-      filterStatement = (at, limit, probe = false) => {
-        if (sort === "added") {
-          const source = addedWindow(candidateArchives, at, direction, limit, selection, probe);
-          if (!filteredMode) return db.prepare(source.sql).bind(...source.bindings);
-          return db.prepare(`WITH candidates AS NOT MATERIALIZED (${source.sql})
-            SELECT ${columns}, CASE WHEN ${filter.sql} THEN 1 ELSE 0 END AS matches_filter
-            FROM candidates AS posts ORDER BY ${order}`).bind(...source.bindings, ...filter.bindings);
-        }
-        const bound = buildCursorBoundary(sort, at, period);
+      const order = buildOrderClause(sort, direction, filteredMode ? "id" : "cursor_id");
+      const selection = filteredMode ? columns.replace("id AS cursor_id", "id") : columns;
+      filterStatement = (at, limit) => {
+        const bound = buildCursorBoundary(sort, at);
         const bindings = [];
         const queries = candidateArchives.map(archiveKey => {
           bindings.push(archiveKey, ...bound.bindings, archiveKey);
@@ -1279,7 +1127,7 @@ export async function onRequestGet(context) {
         });
         const sql = queries.join(" UNION ALL ") || `SELECT ${selection} FROM posts WHERE 0`;
         const window = `${sql} ORDER BY ${order} LIMIT ${limit}`;
-        if (!matchCandidates) return db.prepare(window).bind(...bindings);
+        if (!filteredMode) return db.prepare(window).bind(...bindings);
         // LIMIT stays inside the ordered index scan. Compute the match in
         // projection, never in WHERE, so sparse searches cannot read past it.
         return db.prepare(`
@@ -1289,20 +1137,10 @@ export async function onRequestGet(context) {
           ORDER BY ${order}
         `).bind(...bindings, ...filter.bindings);
       };
-      if (period && !matchCandidates) {
-        firstLimit = (Math.max(page, seek) - page + 1) * pageSize + 1;
-      } else if (filteredMode && !query && !topicId && !subject) {
-        // In a recent issue-heavy window, 30 experience reports and 30
-        // non-issue articles occupied 256 and 176 positions respectively.
-        // These estimates affect only the first probe. Seek continues a
-        // sparse page to the same 512-row boundary.
-        const factor = material === "experience" ? 9 : material === "no-issues" ? 7 : 2;
-        firstLimit = Math.min(MAX_SCAN_ROWS, Math.max(96, (Math.max(page, seek) - page + 1) * pageSize * factor + 1));
+      if (filteredMode && !query && !topicId && !subject) {
+        firstLimit = Math.min(MAX_SCAN_ROWS, Math.max(96, (Math.max(page, seek) - page + 1) * pageSize * 2 + 1));
       }
-      probeArrivals = sort === "added" && !filteredMode && candidateArchives.length > 0 &&
-        firstLimit <= 101 && totalPosts >= firstLimit &&
-        totalPosts * 8 >= publicStatsRows.reduce((sum, row) => sum + normalizeCount(row.active_post_count), 0);
-      batchStatements.push(filterStatement(cursor, firstLimit, probeArrivals));
+      batchStatements.push(filterStatement(cursor, firstLimit));
     } else {
       batchStatements.push(db.prepare(`
         SELECT ${columns} FROM posts WHERE archive_key = ? AND status = 'active'
@@ -1311,30 +1149,10 @@ export async function onRequestGet(context) {
       `).bind(target, visibleLimit, reversePage ? reverseOffset : offset));
     }
 
-    // Recheck the highest ID against live public rows in the same batch as
-    // the listing. Never walk backwards through hidden or missing rows.
-    const heads = new Map();
-    if (readHeads && relevantStatsRows.length <= MAX_ARCHIVE_FILTER_KEYS) {
-      for (const row of relevantStatsRows) {
-        const id = arrivalHead(row);
-        if (id) heads.set(row.archive_key, id);
-      }
-    }
-    const headIndex = batchStatements.length;
-    if (heads.size) {
-      batchStatements.push(db.prepare(`SELECT p.archive_key, p.id AS post_id FROM posts p
-        CROSS JOIN archives a ON a.archive_key=p.archive_key AND a.is_public=1
-        WHERE p.status='active' AND p.id IN (${[...heads].map(() => "?").join(",")})`).bind(...heads.values()));
-    }
     batchResults ??= await db.batch(batchStatements);
     const sourceResult = batchResults[0];
     const runResult = batchResults[1];
-    let requestedPostResult = batchResults[requestedPostIndex];
-    // A sparse rowid range says nothing about the end of the archive.
-    // Discard it entirely and use one fresh visibility-checked result.
-    if (probeArrivals && requestedPostResult.results.length < firstLimit) {
-      requestedPostResult = await filterStatement(cursor, firstLimit).all();
-    }
+    const requestedPostResult = batchResults[requestedPostIndex];
     const selectedTopicResult = selectedTopicIndex >= 0
       ? batchResults[selectedTopicIndex]
       : null;
@@ -1344,9 +1162,7 @@ export async function onRequestGet(context) {
 
     const archives = [
       ...publicStatsRows
-        .map(row => ({ ...publicArchive(row),
-          active_post_count: normalizeCount(row.active_post_count),
-          stats_version: normalizeCount(row.stats_version) }))
+        .map(publicArchive)
         .filter((candidate) => candidate?.archive_key !== ALL_TARGET),
       ALL_ARCHIVE,
     ];
@@ -1405,9 +1221,6 @@ export async function onRequestGet(context) {
       return post.archive_key === "game-news"
         ? { ...post, feedback_key: String(post.external_post_id || "") } : post;
     });
-    const arrivalHeads = (heads.size ? batchResults[headIndex].results : [])
-      .filter(row => heads.get(row.archive_key) === row.post_id && posts.some(p => p.archive_key === row.archive_key))
-      .map(({ archive_key, post_id }) => ({ archive_key, post_id }));
     const visibleFrom = posts.length > 0 ? offset + 1 : 0;
     const visibleTo = posts.length > 0 ? offset + posts.length : 0;
 
@@ -1430,14 +1243,12 @@ export async function onRequestGet(context) {
         filtered_posts: filteredMode ? null : totalPosts,
         latest_seen_at: statsSummary.latestSeenAt,
         stats_version: statsSummary.statsVersion,
-        ...(arrivalHeads.length ? { arrival_heads: arrivalHeads } : {}),
         exported_posts: posts.length,
         recent_runs: listOnly ? null : runs.length,
       },
       pagination: {
         mode: sequentialMode ? "sequential" : "numbered",
         ...(sequentialMode ? { bounded_scan: true, last_page: filteredMode ? null : exactTotalPages } : {}),
-        ...(filteredMode ? { scan_window: scanWindow(postRows, scannedThrough, sort) } : {}),
         page,
         page_size: pageSize,
         total_pages: totalPages,
