@@ -146,6 +146,28 @@ test("old attempts wait for listing while fresh attempts, scheduled retries and 
   assert.equal(sampled.retry_ready + sampled.retry_waiting + sampled.retry_held, 52);
 });
 
+test("DC curation only returns plausible numeric counts for the last pipeline", async t => {
+  const db = database(t);
+  const at = new Date().toISOString();
+  const sample = { titles: 255, selected: 9, body_requests: 26, approved: 20, excluded: 2, skipped: 2,
+    review: 1, unavailable: 0, deferred: 1, published: 24, paused_galleries: 1, image_demand: 22,
+    image_requests_budget_used: 22, images_seen: 22, image_no_budget: 0, image_partial_budget: 0,
+    image_only_no_budget: 0, review_incomplete_images: 1 };
+  async function readLast(overrides) {
+    const pipeline = { status: "partial", at, intake: { ...sample, raw: "PRIVATE", ...overrides } };
+    db.sqlite.prepare("INSERT OR REPLACE INTO operations_lanes VALUES('curation',?,?)")
+      .run(at, JSON.stringify({ pipeline }));
+    const data = await (await get(db)).json();
+    assert.doesNotMatch(JSON.stringify(data), /PRIVATE/);
+    return data.lanes.find(row => row.lane === "curation").events[0];
+  }
+  assert.deepEqual((await readLast({})).intake, sample);
+  for (const bad of [{ selected: 17 }, { body_requests: 33 }, { images_seen: 23 }, { review: 3 },
+    { review_incomplete_images: 2 }, { image_only_no_budget: 1 }, { paused_galleries: "1" }]) {
+    assert.equal((await readLast(bad)).intake, undefined);
+  }
+});
+
 test("daily breakdowns use the original batch, separate topic bills and reject unknown or stale counters", async t => {
   const db = database(t);
   const now = Date.now(), hour = Math.floor(now / 3600000), day = Math.floor(hour / 24);

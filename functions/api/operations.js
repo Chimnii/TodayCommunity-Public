@@ -55,6 +55,22 @@ function usageDays(hourly, lanes, hour) {
 function intakeSummary(lane, source, event) {
   const value = event.intake;
   if (!value || typeof value !== "object") return null;
+  if (lane === "curation" && source === "pipeline") {
+    const keys = ["titles", "selected", "body_requests", "approved", "excluded", "skipped", "review",
+      "unavailable", "deferred", "published", "paused_galleries", "image_demand",
+      "image_requests_budget_used", "images_seen", "image_no_budget", "image_partial_budget",
+      "image_only_no_budget", "review_incomplete_images"];
+    if (keys.some(key => !Number.isSafeInteger(value[key]) || value[key] < 0 || value[key] > 480) ||
+        value.paused_galleries > 2 || value.body_requests > 32 || value.selected > Math.min(16, value.titles) ||
+        ["approved", "excluded", "skipped", "review", "unavailable", "deferred"]
+          .reduce((sum, key) => sum + value[key], 0) > value.body_requests ||
+        value.image_demand > 4 * value.body_requests ||
+        value.image_no_budget + value.image_partial_budget > value.body_requests ||
+        value.images_seen > value.image_requests_budget_used ||
+        value.image_requests_budget_used > Math.min(32, value.image_demand) ||
+        value.image_only_no_budget > value.image_no_budget || value.review_incomplete_images > value.review) return null;
+    return Object.fromEntries(keys.map(key => [key, value[key]]));
+  }
   const game = lane === "game" && source === "pipeline";
   if (!game && (lane !== "ai" || ["pipeline", "history"].includes(source) ||
       !["success", "failure", "partial", "deferred"].includes(value.listing))) return null;

@@ -34,6 +34,31 @@ class OperationsTest(unittest.TestCase):
     def state(self, lane):
         return json.loads(self.db.execute('SELECT state_json FROM operations_lanes WHERE lane=?', [lane]).fetchone()[0])
 
+    def test_curation_counts_exclude_content_and_pause_retains_last_success(self):
+        sample = dict(titles=255, selected=9, body_requests=26, image_demand=22,
+                      image_requests_budget_used=22, images_seen=22, approved=20, published=21,
+                      skipped=2, deferred=1, excluded=2, review=1, review_incomplete_images=1,
+                      private_text='PRIVATE', input_tokens=12345)
+        self.add(0, 'curation', {'status': 'completed', 'counts': sample})
+        event = self.state('curation')['pipeline']
+        self.assertEqual(event['status'], 'success')
+        self.assertEqual(event['intake']['published'], 21)
+        self.assertEqual(event['intake']['image_no_budget'], 0)
+        self.assertNotIn('PRIVATE', json.dumps(event))
+        self.assertNotIn('input_tokens', event['intake'])
+        self.add(60, 'curation', {'status': 'completed', 'counts': {'paused_galleries': 1}})
+        partial = self.state('curation')['pipeline']
+        self.assertEqual(partial['success_at'], event['at'])
+        self.assertEqual(partial['status'], 'partial')
+        self.assertEqual(partial['problem_at'], partial['at'])
+        self.assertEqual(partial['intake']['published'], 0)
+        self.add(120, 'curation', {'status': 'failed', 'counts': sample})
+        self.assertNotIn('intake', self.state('curation')['pipeline'])
+        for key, value in [('selected', 17), ('image_demand', 105), ('review', 2),
+                           ('images_seen', 23), ('paused_galleries', True), ('deferred', -1)]:
+            self.add(180, 'curation', {'status': 'completed', 'counts': {**sample, key: value}})
+            self.assertNotIn('intake', self.state('curation')['pipeline'])
+
     def test_additive_across_lanes_midnight_and_rotation(self):
         self.add()
         self.add(3, 'curation', {'status': 'completed'}, 16384)

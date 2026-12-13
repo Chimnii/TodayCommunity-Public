@@ -134,6 +134,8 @@ p {
 }
 .ops-table th, .ops-table td { padding: 8px; border-bottom: 1px solid var(--border); }
 .ops-table thead { background: var(--background); }
+.ops-curation { word-break: keep-all; overflow-wrap: anywhere; }
+.ops-curation td { text-wrap: balance; }
 
 @media (max-width: 800px) {
   .ops-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }

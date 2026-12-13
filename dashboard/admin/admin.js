@@ -374,6 +374,25 @@ function renderOperations(report) {
   });
   root.append(opsTable(["출처", "최근 확인 글 시각", "경과", "직전 검사", "제목", "본문 / 선정 / 발행"], dc),
     opsElement("p", "시각은 최종 검사로 확인한 가장 최근 글 기준입니다. 순서가 불분명한 페이지는 확인을 보류하므로 그 이전에도 미확인 구간이 남을 수 있습니다."));
+  const curation = jobs.get("curation")?.events?.find(event => event.source === "pipeline");
+  if (curation?.intake) {
+    const c = curation.intake;
+    const detail = opsElement("details", "", "ops-curation");
+    detail.append(opsElement("summary", `DC 선별 · 본문 ${number(c.body_requests)}건 요청 · ${number(c.published)}건 공개`),
+      opsElement("p", `${formatDate(curation.at)} · 특갤과 에활갤 합계입니다. 공개 건수에는 이전에 승인한 글도 포함될 수 있어요.`),
+      opsTable(["단계", "직전 실행"], [
+        ["제목", `${number(c.titles)}건 확인 · ${number(c.selected)}건 발굴`],
+        ["본문 판정", `승인 ${number(c.approved)} · 배제 ${number(c.excluded)} · 건너뜀 ${number(c.skipped)} · 보류 ${number(c.review)}`],
+        ["본문 접근", `없음 ${number(c.unavailable)} · 지연 ${number(c.deferred)} · 접근 대기 ${number(c.paused_galleries)}곳`],
+        ["이미지", `대상 ${number(c.image_demand)}장 · 요청 ${number(c.image_requests_budget_used)}장 · 확인 ${number(c.images_seen)}장`],
+        ["이미지 한도", `일부만 요청 ${number(c.image_partial_budget)}건 · 미요청 ${number(c.image_no_budget)}건`],
+      ]));
+    if (c.image_only_no_budget) detail.append(opsElement("p",
+      `글 없이 이미지만 있는 게시물 ${number(c.image_only_no_budget)}건은 한도 때문에 이미지를 요청하지 못했어요.`, "ops-warning"));
+    if (c.review_incomplete_images) detail.append(opsElement("p",
+      `보류한 글 중 이미지를 모두 확인하지 못한 글은 ${number(c.review_incomplete_images)}건입니다. 다른 보류 사유도 있을 수 있어요.`));
+    root.append(detail);
+  }
   const gaps = report.dc.flatMap(({ source_key: key }) => {
     const sample = lastCheck.get(key);
     if (!sample?.id_window) return [];

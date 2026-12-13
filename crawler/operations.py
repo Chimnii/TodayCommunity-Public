@@ -102,10 +102,38 @@ def _game_intake(result):
     return None
 
 
+def _curation_intake(result):
+    # Title selection and the later body decision are separate. Recovery
+    # can publish an earlier approval before the first new body request.
+    stats = result.get('counts')
+    if result.get('status') != 'completed' or not isinstance(stats, dict):
+        return None
+    keys = ('titles', 'selected', 'body_requests', 'approved', 'excluded', 'skipped', 'review',
+            'unavailable', 'deferred', 'published', 'paused_galleries', 'image_demand',
+            'image_requests_budget_used', 'images_seen', 'image_no_budget', 'image_partial_budget',
+            'image_only_no_budget', 'review_incomplete_images')
+    counts = {key: stats.get(key, 0) for key in keys}
+    if any(type(n) is not int or not 0 <= n <= 480 for n in counts.values()):
+        return None
+    outcomes = sum(counts[k] for k in ('approved', 'excluded', 'skipped', 'review', 'unavailable', 'deferred'))
+    if (counts['paused_galleries'] > 2 or not outcomes <= counts['body_requests'] <= 32
+            or counts['selected'] > min(16, counts['titles'])
+            or counts['image_demand'] > 4 * counts['body_requests']
+            or counts['image_no_budget'] + counts['image_partial_budget'] > counts['body_requests']
+            or not counts['images_seen'] <= counts['image_requests_budget_used'] <= min(32, counts['image_demand'])
+            or counts['image_only_no_budget'] > counts['image_no_budget']
+            or counts['review_incomplete_images'] > counts['review']):
+        return None
+    return counts
+
+
 def _state(result, lane, timestamp):
     group = 'dc' if lane == 'finalize' else lane
     if group == 'curation':
         health = {'pipeline': 'success' if result.get('status') == 'completed' else 'failure'}
+        curation = _curation_intake(result)
+        if curation and curation['paused_galleries']:
+            health['pipeline'] = 'partial'
     else:
         health = result_health(result, group)
     if lane == 'game':
@@ -140,6 +168,8 @@ def _state(result, lane, timestamp):
                 value = item['status'] = 'partial'
         if lane == 'game' and key == 'pipeline':
             item['intake'] = _game_intake(result)
+        if lane == 'curation' and key == 'pipeline':
+            item['intake'] = curation
         if key in phases:
             row = phases[key]
             tracked = [p for p in row.get('phases', []) if p.get('run_type') == 'finalize_recent']
