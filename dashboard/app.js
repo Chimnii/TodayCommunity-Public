@@ -1,4 +1,4 @@
-import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archivePeriod, archiveTargetFromUrl } from "./archive-routes.js";
+import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archivePeriod, archiveTargetFromUrl, koreanArchiveDate } from "./archive-routes.js";
 import { browserStore, introPreference, readingHistory } from "./reading.js";
 
 const ORIGIN = "https://todaycommunity.chiment.kr";
@@ -266,6 +266,7 @@ const elements = {
   periodFrom: document.querySelector("#period-from"),
   periodTo: document.querySelector("#period-to"),
   periodApply: document.querySelector("#period-apply"),
+  periodPresets: document.querySelector("#period-presets"),
   periodClear: document.querySelector("#period-clear"),
   periodChip: document.querySelector("#period-chip"),
   periodHint: document.querySelector("#period-hint"),
@@ -1561,6 +1562,7 @@ function normalizePagination(rawPagination, filteredPosts, visibleCount) {
     ...(rawPagination?.bounded_scan ? {
       bounded_scan: true,
       last_page: normalizeNonNegativeNumber(rawPagination.last_page, 0),
+      ...(rawPagination.scan_window ? { scan_window: rawPagination.scan_window } : {}),
     } : {}),
   };
 }
@@ -2873,6 +2875,16 @@ function renderBoardState(message, actionLabel, action) {
   elements.posts.append(row);
 }
 
+function formatScanWindow(span, hits) {
+  if (!Number.isSafeInteger(span?.count) || span.count < 1 || span.count > 512 || span.count < hits) return "";
+  const { from, to, count } = span;
+  const tally = `${numberFormatter.format(count)}개 중 ${numberFormatter.format(hits)}개 일치`;
+  if (![from, to].every(day => typeof day === "string" && /^\d{4}-\d\d-\d\d$/u.test(day)) || from > to) return tally;
+  const day = (value, index) => value.slice(index).replaceAll("-", ".");
+  const end = from === to ? "" : `~${day(to, from.slice(0, 4) === to.slice(0, 4) ? 5 : 2)}`;
+  return `${day(from, 2)}${end} · ${tally}`;
+}
+
 function renderResultStatus(view) {
   const total = numberFormatter.format(view.totalPosts);
   const { visible_from: from, visible_to: to } = view.pagination;
@@ -2890,11 +2902,12 @@ function renderResultStatus(view) {
     elements.resultCount.textContent = hasActivePostFilters()
       ? `조건에 맞는 글 · 전체 저장 글 ${total}개`
       : `저장된 글 ${total}개`;
-    elements.rangeSummary.textContent = view.posts.length
+    const scanned = formatScanWindow(view.pagination.scan_window, view.posts.length);
+    elements.rangeSummary.textContent = scanned || (view.posts.length
       ? `이 구간에서 ${numberFormatter.format(view.posts.length)}개 표시`
       : view.pagination.has_next || view.pagination.has_previous
         ? "이 구간에는 조건에 맞는 글이 없습니다. 이전·다음 구간을 확인해 주세요."
-        : "조건에 맞는 글이 없습니다.";
+        : "조건에 맞는 글이 없습니다.");
     return;
   }
 
@@ -3257,6 +3270,10 @@ function compareExternalId(left, right) {
 function bindEvents() {
   bindReadingControls();
   elements.periodApply?.addEventListener("click", () => applyPeriod(false));
+  elements.periodPresets?.addEventListener("click", event => {
+    const button = event.target.closest("button[data-days]");
+    if (button) applyRecentPeriod(Number(button.dataset.days));
+  });
   elements.periodClear?.addEventListener("click", () => applyPeriod(true));
   elements.periodChip?.addEventListener("click", () => {
     applyPeriod(true);
@@ -3420,6 +3437,13 @@ function handleSearchCompositionEnd(event) {
 // commits it, even when another filter is debouncing or identity is loading.
 let periodEditing = false;
 let pendingPeriod;
+
+function applyRecentPeriod(days, now = Date.now()) {
+  if (![1, 7, 30].includes(days)) return;
+  elements.periodFrom.value = koreanArchiveDate(now - (days - 1) * 86_400_000);
+  elements.periodTo.value = koreanArchiveDate(now);
+  applyPeriod(false);
+}
 
 function applyPeriod(clear) {
   const { periodFrom: from, periodTo: to, periodError: error } = elements;

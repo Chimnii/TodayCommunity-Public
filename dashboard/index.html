@@ -281,6 +281,11 @@
                 </button>
 
                 <div class="archive-period" role="group" aria-label="기간 검색">
+                  <div id="period-presets" role="group" aria-label="오늘을 포함한 기간 바로 적용">
+                    <button class="button button-secondary" type="button" data-days="1">오늘</button>
+                    <button class="button button-secondary" type="button" data-days="7">최근 7일</button>
+                    <button class="button button-secondary" type="button" data-days="30">최근 30일</button>
+                  </div>
                   <label class="filter-control">
                     <span>시작일</span>
                     <input id="period-from" type="date" min="1000-01-01" max="9999-12-31" aria-describedby="period-hint period-error" />
@@ -374,7 +379,7 @@
               </div>
 
               <footer class="board-footer">
-                <p id="range-summary">표시 범위를 계산하는 중입니다.</p>
+                <p id="range-summary" aria-live="polite">표시 범위를 계산하는 중입니다.</p>
                 <nav class="pagination" id="pagination" aria-label="게시글 페이지"></nav>
               </footer>
             </div>

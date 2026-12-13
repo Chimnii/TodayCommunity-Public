@@ -448,6 +448,7 @@ function filterRequestHarness({ waitForIdentity } = {}) {
     }
     setFiltersExpanded = expanded => { elements.filterToggle.expanded = expanded; };
     globalThis.filterReview = { state, elements, buildApiUrl, handleFilterControlUpdate, applyPeriod,
+      applyRecentPeriod, formatScanWindow,
       handleSearchCompositionStart, handleSearchCompositionEnd, syncAddedOrder, normalizeContentState,
       initialize, cancelFilterUpdate };
   `, runtime);
@@ -457,6 +458,45 @@ function filterRequestHarness({ waitForIdentity } = {}) {
     flush() { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); },
   };
 }
+
+test("single-click Korean periods include today and apply once across year and leap day boundaries", () => {
+  for (const [now, days, from, to] of [
+    ["2026-12-31T15:00:00Z", 7, "2026-12-26", "2027-01-01"],
+    ["2024-02-29T14:59:59.999Z", 1, "2024-02-29", "2024-02-29"],
+    ["2024-02-29T15:00:00Z", 30, "2024-02-01", "2024-03-01"],
+  ]) {
+    const app = filterRequestHarness();
+    const e = app.elements;
+    e.searchInput.value = "새 글";
+    e.periodFrom.value = "2020-01-01";
+    e.periodTo.value = "2019-09-05";
+    app.applyRecentPeriod(0, Date.parse(now));
+    app.flush();
+    assert.equal(app.requests.length, 0);
+    app.applyRecentPeriod(days, Date.parse(now));
+    app.flush();
+    assert.equal(app.requests.length, 1);
+    const params = new URL(app.requests[0], "https://example.com").searchParams;
+    assert.equal(params.get("q"), "새 글");
+    assert.equal(params.get("from"), from);
+    assert.equal(params.get("to"), to);
+    assert.equal(e.filterToggle.expanded, false);
+    assert.ok(e.filterToggle.focused);
+  }
+});
+
+test("search summaries distinguish the current scan from an archive total", () => {
+  const { formatScanWindow } = filterRequestHarness();
+  const sample = { count: 512, from: "2026-12-31", to: "2027-01-01" };
+  assert.equal(formatScanWindow(sample, 0), "26.12.31~27.01.01 · 512개 중 0개 일치");
+  assert.equal(formatScanWindow({ ...sample, from: "2027-01-01" }, 5), "27.01.01 · 512개 중 5개 일치");
+  assert.equal(formatScanWindow({ ...sample, from: "2026-12-06", to: "2026-12-13" }, 5),
+    "26.12.06~12.13 · 512개 중 5개 일치");
+  assert.equal(formatScanWindow({ count: 38 }, 30), "38개 중 30개 일치");
+  assert.equal(formatScanWindow({ count: 2 }, 30), "");
+  assert.equal(formatScanWindow(undefined, 1), "");
+  assert.equal(formatScanWindow({ count: 0 }, 0), "");
+});
 
 test("calendar edits hold drafts and apply once with the latest title, without resetting unrelated filters", () => {
   const app = filterRequestHarness();

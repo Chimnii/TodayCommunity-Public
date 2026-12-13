@@ -824,6 +824,31 @@ test("KST calendar includes both days, milliseconds and leap day with no wrappin
   } finally { data.sqlite.close(); }
 });
 
+test("filtered range dates stop at the public cursor and exclude hidden rows and lookahead", async () => {
+  const data = fixture(550);
+  try {
+    data.sqlite.exec(`UPDATE posts SET title='search';
+      UPDATE posts SET created_at='2026-09-05T14:59:59.999Z' WHERE id<=518;
+      UPDATE posts SET created_at='2026-09-05T15:00:00.000Z' WHERE id>518;
+      UPDATE posts SET status='hidden',created_at='2026-10-10T00:00:00Z' WHERE id=550;
+      UPDATE posts SET archive_key='game-news',created_at='2026-09-30T00:00:00Z' WHERE id=549`);
+    const base = "target=all&exclude_archive=game-news&view=list";
+    const window = async suffix => (await request(data, base + suffix)).body.pagination.scan_window;
+    assert.equal(await window(""), undefined);
+    assert.deepEqual(await window("&q=search"), { count: 30, from: "2026-09-06", to: "2026-09-06" });
+    assert.deepEqual(await window("&q=search&seek=2"), { count: 30, from: "2026-09-05", to: "2026-09-05" });
+    assert.deepEqual(await window("&q=none"), { count: 512, from: "2026-09-05", to: "2026-09-06" });
+    assert.deepEqual(await window("&q=none&seek=2"), { count: 36, from: "2026-09-05", to: "2026-09-05" });
+    for (const sort of ["upvotes", "comments", "added"]) {
+      assert.deepEqual(await window("&q=none&sort=" + sort), { count: 512 });
+    }
+    const page2 = await request(data, base + "&q=search&seek=2");
+    const reverse = await window("&q=search&cursor=" + page2.body.pagination.previous_cursor);
+    assert.deepEqual(reverse, { count: 30, from: "2026-09-06", to: "2026-09-06" });
+    assert.deepEqual(await window("&to=2025-12-31"), { count: 0 });
+  } finally { data.sqlite.close(); }
+});
+
 test("calendar seeks, sparse matching, reverse pages and cursors stay within the period", async () => {
   const data = fixture(1600);
   const caches = globalThis.caches;
@@ -871,6 +896,8 @@ test("AI calendar seeks by first publication, mixed archives use the original cl
     const day = "from=2026-11-02&to=2026-11-02";
     const ai = await request(data, day + "&target=ai-practice&q=post");
     assert.equal(ai.body.posts.length, 30);
+    assert.equal(ai.body.pagination.scan_window.from, "2026-11-02");
+    assert.equal(ai.body.pagination.scan_window.to, "2026-11-02");
     assert.ok(ai.body.posts.every(row => row.first_published_at >= "2026-11-01T15:00:00"));
     const scan = data.queries.find(q => q.sql.includes("posts.first_published_at >= ?"));
     const plan = data.sqlite.prepare("EXPLAIN QUERY PLAN " + scan.sql).all(...scan.values);

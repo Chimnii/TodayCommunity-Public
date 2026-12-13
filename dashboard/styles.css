@@ -762,6 +762,13 @@ body[data-content-kind="article"] .filter-comments {
 }
 
 .archive-period input { padding-inline: var(--space-1); }
+#period-presets {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+#period-presets .button { min-height: 32px; font-size: var(--text-xs); }
 #period-hint { align-self: center; line-height: 1.5; }
 #period-error { grid-column: 1 / -1; color: var(--color-danger, #a62515); }
 #period-error:empty { display: none; }
@@ -1478,6 +1485,7 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
 .board-footer p {
   margin-top: 0;
   font-variant-numeric: tabular-nums;
+  word-break: keep-all;
 }
 
 .pagination {
@@ -2242,6 +2250,10 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
     min-height: 28px;
     align-items: center;
     padding-right: 96px;
+  }
+
+  .board-footer:not(:has(.pagination-jump)) p {
+    padding-right: 0;
   }
 
   .pagination {

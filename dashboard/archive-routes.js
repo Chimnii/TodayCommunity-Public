@@ -19,6 +19,15 @@ export function archiveTargetFromUrl(url) {
   return targetsByPath.get(url.pathname.replace(/\/$/, "")) ?? "";
 }
 
+// The period picker and the server's scanned range share a fixed Korean day,
+// even in a browser configured for a different time zone.
+export function koreanArchiveDate(timestamp) {
+  if (!Number.isFinite(timestamp)) return "";
+  const local = new Date(timestamp + 9 * 60 * 60 * 1000);
+  const year = local.getUTCFullYear();
+  return year >= 1000 && year <= 9999 ? local.toISOString().slice(0, 10) : "";
+}
+
 // Both dates are inclusive Korean calendar days. Compare UTC prefixes so
 // midnight works for second and millisecond timestamps without a SQL cast.
 export function archivePeriod(params) {

@@ -1,5 +1,5 @@
 import { rankStateSql, readRankedPage } from "../_archive-rank.js";
-import { archivePeriod } from "../../dashboard/archive-routes.js";
+import { archivePeriod, koreanArchiveDate } from "../../dashboard/archive-routes.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
@@ -554,6 +554,18 @@ function addedWindow(archives, at, direction, limit, selection, probe = false) {
     SELECT lookup_id FROM (${branches.join(" UNION ALL ")}
       ORDER BY part ${order},lookup_id ${order} LIMIT ${limit})
     ) ORDER BY posts.id ${order} LIMIT ${limit}` };
+}
+
+function scanWindow(rows, through, sort) {
+  // Stop at the actual cursor boundary. Lookahead rows and earlier windows
+  // visited during a quick jump do not belong to this page.
+  const count = through ? rows.indexOf(through) + 1 : 0;
+  if (!count || !isDateSort(sort)) return { count };
+  const column = SORT_COLUMNS[sort];
+  const first = koreanArchiveDate(Date.parse(rows[0][column]));
+  const last = koreanArchiveDate(Date.parse(through[column]));
+  if (!first || !last) return { count };
+  return { count, from: first < last ? first : last, to: first < last ? last : first };
 }
 
 // A quick number denotes the same bounded windows as following Next. When
@@ -1376,6 +1388,7 @@ export async function onRequestGet(context) {
       pagination: {
         mode: sequentialMode ? "sequential" : "numbered",
         ...(sequentialMode ? { bounded_scan: true, last_page: filteredMode ? null : exactTotalPages } : {}),
+        ...(filteredMode ? { scan_window: scanWindow(postRows, scannedThrough, sort) } : {}),
         page,
         page_size: pageSize,
         total_pages: totalPages,
