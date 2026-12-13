@@ -38,10 +38,11 @@ class RankMaintenanceWriterTests(unittest.TestCase):
                 self.repack_requests += 1
         replies = []
         with self.db:
-            for i, item in enumerate(payload.get("batch", [payload])):
+            for item in payload.get("batch", [payload]):
                 cursor = self.db.execute(item["sql"], item["params"])
                 results = [dict(row) for row in cursor.fetchall()]
-                if client is not self.client and self.fail_repack and i == 5:
+                if (client is not self.client and self.fail_repack and cursor.rowcount > 0
+                        and "INSERT INTO archive_rank_boundaries" in item["sql"]):
                     raise RuntimeError("simulated separate maintenance transaction failure")
                 replies.append({"success": True, "results": results,
                                 "meta": {"rows_read": len(results), "rows_written": max(0, cursor.rowcount)}})
@@ -104,6 +105,72 @@ class RankMaintenanceWriterTests(unittest.TestCase):
             n = sum(sum(v[2].values()) for v in json.loads(group_json).values())
             self.assertEqual(n, 65)
             self.assertEqual(finish_rank_maintenance(self.client)["status"], "idle")
+
+    def _boundaries(self):
+        return [tuple(r) for r in self.db.execute(
+            "SELECT * FROM archive_rank_boundaries ORDER BY lower_at, lower_id")]
+
+    def _repack(self):
+        with patch.dict(os.environ, {"TC_ARCHIVE_RANK_MAINTENANCE": "1"}), patch.object(
+            D1Client, "_request", autospec=True, side_effect=self._request
+        ):
+            return finish_rank_maintenance(self.client)["status"]
+
+    def _seed_group(self, size=512):
+        self._seed_empty_directory()
+        with patch.object(D1Client, "_request", autospec=True, side_effect=self._request):
+            self._insert(0, size)
+        self.assertEqual(self._repack(), "repacked")
+        with patch.object(D1Client, "_request", autospec=True, side_effect=self._request):
+            self._insert(size, size + 17)
+
+    def test_append_only_split_keeps_prefix_and_retries_atomically(self):
+        self._seed_group()
+        edges = self._boundaries()
+        self.assertEqual(len(edges), 32)
+        before = self.db.execute("SELECT groups_json FROM archive_rank_state").fetchone()[0]
+        revision = self._rank()["revision"]
+        self.fail_repack = True
+        self.assertEqual(self._repack(), "error")
+        self.assertEqual(self._boundaries(), edges)
+        self.assertEqual(self._rank()["revision"], revision)
+        self.fail_repack = False
+        self.assertEqual(self._repack(), "repacked")
+        self.assertEqual(self._rank()["revision"], revision + 1)
+        self.assertEqual(self.db.execute("SELECT groups_json FROM archive_rank_state").fetchone()[0], before)
+        self.assertEqual(self._boundaries()[:32], edges)
+        self.assertEqual([r[1] for r in self._boundaries()[32:]], [513, 529])
+        cells = json.loads(self.db.execute("SELECT cells_json FROM archive_rank_groups").fetchone()[0])
+        self.assertEqual([cells[f"c{i}"][2] for i in range(34)], [16] * 33 + [1])
+        self.assertEqual(self._repack(), "idle")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM archive_rank_build").fetchone()[0], 0)
+
+    def test_full_group_with_last_cell_overflow_still_splits_into_two_groups(self):
+        self._seed_group(1024)
+        key = self._boundaries()[0][2]
+        self.assertEqual(self._repack(), "repacked")
+        keys = {row[2] for row in self._boundaries()}
+        self.assertNotIn(key, keys)
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(len(self._boundaries()), 66)
+
+    def test_undersized_interior_cell_requires_full_repack_even_if_last_cell_is_large(self):
+        self._seed_group()
+        key = self._boundaries()[0][2]
+        self.db.execute("UPDATE posts SET status='hidden' WHERE id BETWEEN 17 AND 25")
+        self.db.commit()
+        self.assertEqual(self._repack(), "repacked")
+        self.assertNotIn(key, {row[2] for row in self._boundaries()})
+        self.assertEqual(self._boundaries()[1][1], 26)
+        self.assertEqual(self._rank()["mode"], "validating")
+
+    def test_inconsistent_prefix_counts_cannot_be_masked_by_splitting_the_newest_cell(self):
+        self._seed_group()
+        self.db.execute("UPDATE archive_rank_groups SET cells_json=json_set(cells_json,'$.c3[2]',15)")
+        self.db.commit()
+        self.assertEqual(self._repack(), "off")
+        self.assertEqual(self._rank()["mode"], "off")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM posts").fetchone()[0], 529)
 
     def test_collection_budget_skips_optional_work_without_a_second_request(self):
         self._seed_empty_directory()

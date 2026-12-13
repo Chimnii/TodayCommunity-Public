@@ -649,6 +649,56 @@ test("list skips history and duplicate scans, runs stay public and separate from
   } finally { globalThis.caches = original; data.sqlite.close(); }
 });
 
+test("a concurrent newest-cell split keeps old anchors valid and returns the exact numbered page", async () => {
+  const data = fixture(750);
+  const { sqlite } = data;
+  const statements = (await readFile(new URL("../cloudflare/archive_rank_repack.sql", import.meta.url), "utf8"))
+    .split(/^-- next statement\s*$/m).map(sql => sql.replace(/^--[^\r\n]*(?:\r?\n|$)/gm, "").trim());
+  function repack() {
+    const { group_key } = sqlite.prepare("SELECT group_key FROM archive_rank_groups WHERE needs_work=1").get();
+    sqlite.exec("BEGIN");
+    for (const sql of statements) {
+      const stmt = sqlite.prepare(sql);
+      if (sql.includes("?1")) stmt.all({ "?1": group_key });
+      else stmt.all();
+    }
+    sqlite.exec("COMMIT");
+    return group_key;
+  }
+  try {
+    const counts = { ["a" + Buffer.from("dcinside-singularity").toString("hex").toUpperCase()]: 750 };
+    const edge = ["", -9007199254740991];
+    sqlite.prepare("UPDATE archive_rank_state SET mode='public',groups_json=?")
+      .run(JSON.stringify({ g0: [...edge, counts] }));
+    sqlite.prepare("INSERT INTO archive_rank_groups(group_key,cells_json,needs_work) VALUES('g0',?,1)")
+      .run(JSON.stringify({ c0: [...edge, 750, counts] }));
+    sqlite.prepare("INSERT INTO archive_rank_boundaries VALUES(?,?,'g0','c0')").run(...edge);
+    repack();
+    sqlite.exec(`INSERT INTO posts(id,source_key,archive_key,external_post_id,canonical_post_key,title,post_url,
+          created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
+      SELECT id+750,source_key,archive_key,id+750,id+750,title,post_url,created_at,created_at_raw,
+             fetched_at,first_seen_at,last_seen_at,qualifies_by FROM posts WHERE id<=25;
+      UPDATE archive_stats SET active_post_count=775,stats_version=stats_version+1 WHERE archive_key='dcinside-singularity';`);
+    const send = data.db.batch;
+    let split = false;
+    data.db.batch = async items => {
+      if (!split && data.queries.at(-1)?.sql.includes("SELECT cells_json FROM archive_rank_groups")) {
+        const key = repack();
+        assert.equal(sqlite.prepare("SELECT needs_work FROM archive_rank_groups WHERE group_key=?").get(key).needs_work, 0);
+        split = true;
+      }
+      return send(items);
+    };
+    for (const page of [6, 13, 22]) {
+      const { body } = await request(data, "target=all&page=" + page + "&jump=1&page_size=30");
+      const expected = sqlite.prepare("SELECT id FROM posts WHERE status='active' ORDER BY created_at DESC,id DESC LIMIT 30 OFFSET ?")
+        .all((page - 1) * 30).map(row => row.id);
+      assert.deepEqual(body.posts.map(post => post.post_id), expected);
+      assert.ok(split);
+    }
+  } finally { sqlite.close(); }
+});
+
 test("ranked cache checks live membership, catalog, mode, refresh and expiry before reuse", async () => {
   const data = fixture(240);
   const stored = new Map();
