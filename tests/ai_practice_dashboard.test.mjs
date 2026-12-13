@@ -136,6 +136,13 @@ test("AI summary toggle has an independent original link and keyboard-native but
   assert.doesNotMatch(textOf(title), /\[0\]/);
 });
 
+test("expanded article rows can grow with their complete title while the compact list stays clamped", async () => {
+  const css = await readFile(new URL("../dashboard/styles.css", import.meta.url), "utf8");
+  assert.match(css, /\.post-row \.post-title-text\s*\{[^}]*-webkit-line-clamp:\s*2\b/s);
+  assert.match(css, /\.post-row:has\(\.ai-summary-toggle\[aria-expanded="true"\]\)\s*\{[^}]*height:\s*auto/s);
+  assert.match(css, /:has\(\.ai-summary-toggle\[aria-expanded="true"\]\) \.post-title-text\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere[^}]*-webkit-line-clamp:\s*unset/s);
+});
+
 test("AI mobile subject abbreviations preserve full labels across archive views", () => {
   const h = harness();
   for (const target of ["ai-practice", "all", "favorites"]) {

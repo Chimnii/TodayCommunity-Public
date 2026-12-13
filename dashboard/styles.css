@@ -2482,6 +2482,37 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
   }
 }
 
+/* Let the title and summary be read together. Keep the toggle at the
+   top of a long title so closing it does not require finding it again. */
+.post-row:has(.ai-summary-toggle[aria-expanded="true"]) {
+  min-height: var(--board-row-height);
+  height: auto;
+}
+
+.post-row .cell-title-with-summary:has(.ai-summary-toggle[aria-expanded="true"]) .post-title-text {
+  display: block;
+  padding-block: var(--space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: unset;
+  line-clamp: none;
+}
+
+.post-row .cell-title-with-summary:has(.ai-summary-toggle[aria-expanded="true"]) {
+  min-height: calc(var(--board-row-height) - 1px);
+}
+
+.post-row .ai-summary-toggle[aria-expanded="true"] {
+  align-self: flex-start;
+  margin-block-start: calc((var(--board-row-height) - 29px) / 2);
+}
+
+@media (max-width: 520px) {
+  .post-row .ai-summary-toggle[aria-expanded="true"] {
+    margin-block-start: calc((var(--board-row-height) - 33px) / 2);
+  }
+}
+
 @media (max-width: 350px) {
   .archive-tab { padding-inline: 3px; }
   .archive-layout .filter-toggle { padding-inline: 5px; }
