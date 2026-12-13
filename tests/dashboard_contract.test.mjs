@@ -506,6 +506,13 @@ test("keeps action states inside an ARIA table cell", () => {
   assert.doesNotMatch(app, /row\.append\(button\)/);
 });
 
+test("stacks publication dates under the AI subject in narrow lists", () => {
+  const narrow = css.split(/@media \(max-width:\s*520px\)/).slice(1).map(part => part.split("@media")[0]).join("\n");
+  assert.match(narrow, /body\[data-archive-key="ai-practice"\][^{]*\.post-row\s*{[^}]*grid-template-rows:\s*1fr 1fr/);
+  assert.match(narrow, /body\[data-archive-key="ai-practice"\] \.cell-date\s*{[^}]*display:\s*block[^}]*grid-column:\s*1[^}]*grid-row:\s*2/);
+  assert.match(narrow, /body\[data-archive-key="ai-practice"\] \.cell-favorite\s*{[^}]*grid-row:\s*1 \/ span 2/);
+});
+
 test("locks desktop rows and responsive column reduction", () => {
   assert.match(css, /--board-row-height:\s*44px/);
   assert.match(css, /\.post-row\s*{[\s\S]*height:\s*var\(--board-row-height\)/);

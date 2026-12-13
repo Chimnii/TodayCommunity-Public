@@ -2156,12 +2156,39 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
 
   body[data-archive-key="ai-practice"][data-content-kind="article"] .board-head .board-row,
   body[data-archive-key="ai-practice"][data-content-kind="article"] .post-row {
-    grid-template-columns: 40px minmax(0, 1fr) var(--favorite-column,);
+    /* The feed is in discovery order. Keep the original date in sight. */
+    grid-template-columns: 2.75rem minmax(0, 1fr) var(--favorite-column,);
+    grid-template-rows: 1fr 1fr;
   }
 
   body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-source {
     display: none;
   }
+
+  body[data-archive-key="ai-practice"] .cell-subject {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: end;
+    line-height: 1.2;
+  }
+
+  body[data-archive-key="ai-practice"] .cell-date {
+    display: block;
+    grid-column: 1;
+    grid-row: 2;
+    align-self: start;
+    border-left: 0;
+    padding-inline: 0;
+    color: var(--color-ink-muted);
+    font: 400 0.6875rem/1.35 var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+
+  body[data-archive-key="ai-practice"] .cell-title { padding-inline: 3px; }
+  body[data-archive-key="ai-practice"] .cell-title,
+  body[data-archive-key="ai-practice"] .cell-favorite { grid-row: 1 / span 2; }
 
   .ai-summary-content {
     padding: var(--space-3);
@@ -2497,8 +2524,7 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
 }
 
 @media (max-width: 520px) {
-  /* There is no date cell on narrow screens. Stack topic and source so
-     neither the hidden date nor guest feedback can reserve a blank track. */
+  /* Narrow game rows stack topic and source. The date is in the summary. */
   body[data-archive-key="game-news"][data-content-kind="article"] .board-row {
     grid-template-columns: 54px minmax(0, 1fr) 48px var(--favorite-column,);
     grid-template-rows: 1fr 1fr;
