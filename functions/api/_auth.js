@@ -249,6 +249,60 @@ function identityForState(state, credentialId = null, cookiesToClear = []) {
   };
 }
 
+const MAX_ARCHIVE_FILTER_KEYS = 50;
+const ARCHIVE_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+
+export function normalizeArchiveFilterKeys(value) {
+  if (!Array.isArray(value) || value.length > MAX_ARCHIVE_FILTER_KEYS) {
+    return null;
+  }
+  const keys = [];
+  const seen = new Set();
+  for (const rawKey of value) {
+    if (typeof rawKey !== "string") {
+      return null;
+    }
+    const key = rawKey.trim();
+    if (key === "all" || !ARCHIVE_KEY_PATTERN.test(key)) {
+      return null;
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+export function parseStoredArchiveFilterKeys(value) {
+  try {
+    return normalizeArchiveFilterKeys(JSON.parse(value || "[]")) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+// The dashboard can reuse the identity that this request already resolved.
+// Keep link settings out of the shared identity and ordinary session replies.
+export async function readLinkArchiveFilters(db, identity) {
+  if (identity?.state !== AUTH_STATE_AUTHENTICATED ||
+      !Number.isSafeInteger(identity.credential_id) || identity.credential_id < 1) {
+    throw new AuthConfigurationError("A verified link session is required");
+  }
+  const result = await db.prepare(`
+    SELECT excluded_archive_keys_json, updated_at
+    FROM auth_secret_link_archive_filters
+    WHERE secret_link_id = ?
+    LIMIT 1
+  `).bind(identity.credential_id).all();
+  if (!Array.isArray(result?.results)) throw new Error("Archive filters unavailable");
+  const row = result.results[0];
+  return {
+    excluded_archive_keys: parseStoredArchiveFilterKeys(row?.excluded_archive_keys_json),
+    updated_at: row?.updated_at || null,
+  };
+}
+
 async function activeSecretLink(db, credentialId, nowIso) {
   if (!db?.prepare) {
     throw new AuthConfigurationError("D1 binding is unavailable");

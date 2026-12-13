@@ -446,7 +446,7 @@ async function initialize() {
       },
     };
   }
-  if (hasSecretLinkSession()) {
+  if (hasSecretLinkSession() && !state.archiveFilterLoaded) {
     await loadArchiveFilterPreference();
   }
   if (state.target === FAVORITES_TARGET && !hasSecretLinkSession()) {
@@ -1044,17 +1044,19 @@ function findArchive(archives, target) {
     : null;
 }
 
+function applyArchiveFilterPreference(keys) {
+  state.excludedArchiveKeys = normalizeArchiveFilterKeys(keys);
+  state.archiveFilterLoaded = true;
+  state.archiveFilterSaveState = "idle";
+  state.archiveFilterSaveMessage = "";
+}
+
 async function loadArchiveFilterPreference() {
   state.archiveFilterLoaded = false;
   state.excludedArchiveKeys = new Set();
   try {
     const payload = await fetchGameNewsJson("/api/auth/archive-filters");
-    state.excludedArchiveKeys = normalizeArchiveFilterKeys(
-      payload?.excluded_archive_keys
-    );
-    state.archiveFilterLoaded = true;
-    state.archiveFilterSaveState = "idle";
-    state.archiveFilterSaveMessage = "";
+    applyArchiveFilterPreference(payload?.excluded_archive_keys);
   } catch (error) {
     if (error.status === 401) {
       state.feedbackSession = {
@@ -2208,8 +2210,13 @@ async function ensureFeedbackSession() {
     return state.feedbackSession;
   }
   if (!state.feedbackSessionPromise) {
-    state.feedbackSessionPromise = fetchGameNewsJson("/api/game-news/session")
-      .then((session) => {
+    state.feedbackSessionPromise = fetchGameNewsJson("/api/game-news/session", {
+      headers: { "X-TodayCommunity-Archive-Filters": "1" },
+    })
+      .then(({ excluded_archive_keys: keys, ...session }) => {
+        if (session.authentication === "authenticated" && Array.isArray(keys)) {
+          applyArchiveFilterPreference(keys);
+        }
         state.feedbackSession = session;
         return session;
       })

@@ -6,6 +6,42 @@ import { dashboardAppSource as appWithoutInitialization } from "./dashboard_app_
 
 const appUrl = new URL("../dashboard/app.js", import.meta.url);
 
+test("dashboard applies link exclusions before the first all-page query without forwarding them to analytics", async () => {
+  for (const [auth, included, status, expected] of [
+    ["authenticated", true, 200, "game-news"], ["authenticated", false, 200, "ai-practice"],
+    ["authenticated", false, 401, null], ["guest", true, 200, null], ["admin", true, 200, null],
+  ]) {
+    const requests = [];
+    let analytics;
+    const sandbox = {
+      document: { querySelector: () => ({}) }, URLSearchParams,
+      window: { tcAnalytics: { setSession: value => { analytics = value; } } },
+      async fetch(url, init) {
+        requests.push([url, init]);
+        const session = url === "/api/game-news/session";
+        const payload = session
+          ? { authentication: auth, ...(included ? { excluded_archive_keys: ["game-news"] } : {}) }
+          : { excluded_archive_keys: ["ai-practice"] };
+        return { ok: session || status === 200, status, json: async () => payload };
+      },
+    };
+    vm.runInNewContext(`${appWithoutInitialization}
+      hydrateStateFromUrl = () => { state.target = ALL_TARGET; };
+      applyContentKindMode = writeStateToControls = setFiltersExpanded =
+        syncTopicPanelForViewport = bindEvents = initializeGuestBanner = () => {};
+      loadArchive = () => { globalThis.first = buildApiUrl(); };
+      globalThis.app = { initialize, state };
+    `, sandbox);
+    await sandbox.app.initialize();
+    assert.equal(requests[0][1].headers["X-TodayCommunity-Archive-Filters"], "1");
+    assert.equal(requests.length, included ? 1 : 2);
+    if (!included) assert.equal(requests[1][0], "/api/auth/archive-filters");
+    assert.equal(new URL(sandbox.first, "https://example.com").searchParams.get("exclude_archive"), expected);
+    assert.equal(sandbox.app.state.feedbackSession.authentication, status === 401 ? "guest" : auth);
+    assert.ok(!("excluded_archive_keys" in analytics));
+  }
+});
+
 const context = {
   document: {
     querySelector() {

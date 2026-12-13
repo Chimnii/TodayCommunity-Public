@@ -1,5 +1,7 @@
 import {
+  AUTH_STATE_AUTHENTICATED,
   AuthConfigurationError,
+  readLinkArchiveFilters,
   resolveAuthIdentity,
 } from "../_auth.js";
 
@@ -749,11 +751,22 @@ export async function onRequestGet(context) {
     const db = context.env.DB;
     const identity = await resolveActor(context.request, context.env);
     if (resource === "session") {
-      return jsonResponse({
+      const session = {
         actor: identity.actor,
         capabilities: identity.capabilities,
         authentication: identity.state,
-      }, 200, identity.cookies_to_clear);
+      };
+      if (identity.state === AUTH_STATE_AUTHENTICATED &&
+          context.request.headers.get("X-TodayCommunity-Archive-Filters") === "1") {
+        try {
+          const filters = await readLinkArchiveFilters(db, identity);
+          session.excluded_archive_keys = filters.excluded_archive_keys;
+        } catch {
+          // Keep the verified session. The existing authenticated endpoint
+          // will retry and can report a settings error independently.
+        }
+      }
+      return jsonResponse(session, 200, identity.cookies_to_clear);
     }
     let response;
     if (resource === "feedback") {

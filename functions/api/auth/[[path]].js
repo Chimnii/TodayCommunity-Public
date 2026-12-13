@@ -7,18 +7,19 @@ import {
   generateSecretLinkToken,
   hashSecretLinkToken,
   loginClientKeyHash,
+  normalizeArchiveFilterKeys,
+  parseStoredArchiveFilterKeys,
+  readLinkArchiveFilters,
   resolveAuthIdentity,
   sessionCookie,
   verifyAdminPassword,
 } from "../_auth.js";
 
 const MAX_BODY_BYTES = 4096;
-const MAX_ARCHIVE_FILTER_KEYS = 50;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 5;
 const ALLOWED_EXPIRY_DAYS = new Set([0, 30, 90, 365]);
-const ARCHIVE_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 
 class RequestError extends Error {
   constructor(status, message, cookies = []) {
@@ -145,59 +146,10 @@ async function getSession(request, env) {
   );
 }
 
-function normalizeArchiveFilterKeys(value) {
-  if (!Array.isArray(value) || value.length > MAX_ARCHIVE_FILTER_KEYS) {
-    return null;
-  }
-  const keys = [];
-  const seen = new Set();
-  for (const rawKey of value) {
-    if (typeof rawKey !== "string") {
-      return null;
-    }
-    const key = rawKey.trim();
-    if (key === "all" || !ARCHIVE_KEY_PATTERN.test(key)) {
-      return null;
-    }
-    if (!seen.has(key)) {
-      seen.add(key);
-      keys.push(key);
-    }
-  }
-  return keys;
-}
-
-function parseStoredArchiveFilterKeys(value) {
-  try {
-    return normalizeArchiveFilterKeys(JSON.parse(value || "[]")) ?? [];
-  } catch {
-    return [];
-  }
-}
-
 async function getArchiveFilters(request, env) {
   const identity = await requireAuthenticatedLink(request, env);
-  const rows = await queryAll(
-    requireDatabase(env),
-    `
-    SELECT excluded_archive_keys_json, updated_at
-    FROM auth_secret_link_archive_filters
-    WHERE secret_link_id = ?
-    LIMIT 1
-    `,
-    [identity.credential_id]
-  );
-  const row = rows[0] ?? null;
-  return jsonResponse(
-    {
-      excluded_archive_keys: parseStoredArchiveFilterKeys(
-        row?.excluded_archive_keys_json
-      ),
-      updated_at: row?.updated_at || null,
-    },
-    200,
-    identity.cookies_to_clear
-  );
+  const filters = await readLinkArchiveFilters(requireDatabase(env), identity);
+  return jsonResponse(filters, 200, identity.cookies_to_clear);
 }
 
 async function saveArchiveFilters(request, env) {

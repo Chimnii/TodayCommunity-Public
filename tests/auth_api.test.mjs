@@ -32,6 +32,12 @@ const routeSource = (await readFile(
 const api = await import(
   `data:text/javascript;base64,${Buffer.from(routeSource).toString("base64")}`
 );
+const feedbackSource = (await readFile(
+  new URL("../functions/api/game-news/[[path]].js", import.meta.url), "utf8"
+)).replace('"../_auth.js"', `"${authDataUrl}"`);
+const feedback = await import(
+  `data:text/javascript;base64,${Buffer.from(feedbackSource).toString("base64")}`
+);
 
 const ADMIN_PASSWORD = "test-only-password-2026";
 const SESSION_SECRET = auth.encodeBase64Url(new Uint8Array(32).fill(23));
@@ -432,6 +438,68 @@ test("issues, exchanges, lists, and revokes one-time secret links", async () => 
     db,
   });
   assert.equal(reused.status, 401);
+});
+
+test("the private dashboard session returns only explicitly requested current link filters", async () => {
+  const db = new MockDatabase();
+  const env = testEnv(db);
+  const cookies = [];
+  for (const id of [1, 2]) {
+    db.links.push({ id, revoked_at: null, expires_at: null });
+    db.archiveFilters.set(id, {
+      excluded_archive_keys_json: JSON.stringify([db.archives[id]]),
+      updated_at: "PRIVATE",
+    });
+    const token = await auth.createSessionToken(env, auth.AUTH_STATE_AUTHENTICATED, id);
+    cookies.push(`${auth.AUTHENTICATED_COOKIE}=${token}`);
+  }
+  const admin = `${auth.ADMIN_COOKIE}=${await auth.createSessionToken(env, auth.AUTH_STATE_ADMIN)}`;
+  let checks = 0;
+  let preferences = 0;
+  let fail = false;
+  const original = db.all.bind(db);
+  db.all = (sql, values) => {
+    if (sql.includes("FROM auth_secret_links")) checks++;
+    if (sql.includes("FROM auth_secret_link_archive_filters")) {
+      preferences++;
+      if (fail) throw new Error("PRIVATE");
+    }
+    return original(sql, values);
+  };
+  async function dashboard(cookie, option = "1") {
+    const headers = new Headers();
+    if (cookie) headers.set("Cookie", cookie);
+    if (option) headers.set("X-TodayCommunity-Archive-Filters", option);
+    const request = new Request("https://todaycommunity.example/api/game-news/session", { headers });
+    const response = await feedback.onRequestGet({ request, env });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.match(response.headers.get("vary"), /Cookie/u);
+    const body = await response.json();
+    assert.doesNotMatch(JSON.stringify(body), /PRIVATE|credential_id|updated_at|link_id/u);
+    return body;
+  }
+  assert.equal((await dashboard()).excluded_archive_keys, undefined);
+  assert.equal((await dashboard(`${admin}; ${cookies[0]}`)).excluded_archive_keys, undefined);
+  assert.deepEqual([checks, preferences], [0, 0]);
+  assert.deepEqual((await dashboard(cookies[0])).excluded_archive_keys, [db.archives[1]]);
+  assert.deepEqual((await dashboard(cookies[1])).excluded_archive_keys, [db.archives[2]]);
+  assert.deepEqual([checks, preferences], [2, 2]);
+  assert.equal((await dashboard(cookies[0], "")).excluded_archive_keys, undefined);
+  assert.equal((await dashboard(cookies[0], "yes")).excluded_archive_keys, undefined);
+  fail = true;
+  const deferred = await dashboard(cookies[0]);
+  assert.equal(deferred.authentication, "authenticated");
+  assert.equal(deferred.excluded_archive_keys, undefined);
+  fail = false;
+  db.links[0].revoked_at = "2025-01-01";
+  db.links[1].expires_at = "2025-01-01";
+  for (const cookie of cookies) {
+    const row = await dashboard(cookie);
+    assert.equal(row.authentication, "guest");
+    assert.equal(row.excluded_archive_keys, undefined);
+  }
+  assert.equal(preferences, 3);
 });
 
 test("stores an isolated archive filter for each active secret link", async () => {
