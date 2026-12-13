@@ -922,6 +922,12 @@ CREATE INDEX IF NOT EXISTS idx_ai_manifest_pick
 ON ai_practice_discovery_manifests(lane,source_key,coalesce(last_promoted_at,''),discovered_at,manifest_id)
 WHERE status='pending' AND registration_offset<item_count;
 
+-- Paused manifests keep their registration offsets. Only the small live
+-- queue belongs in the hourly lookup, including the source's oldest tail.
+CREATE INDEX IF NOT EXISTS idx_ai_live_manifests
+ ON ai_practice_discovery_manifests(status, lane, source_key, discovered_at, manifest_id)
+ WHERE status='pending' AND manifest_id GLOB 'live:*';
+
 CREATE TABLE IF NOT EXISTS ai_practice_discovery_state (
  source_key TEXT NOT NULL REFERENCES sources(source_key),
  lane TEXT NOT NULL CHECK(lane IN ('recent','backfill')),
