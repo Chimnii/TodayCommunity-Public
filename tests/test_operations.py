@@ -62,6 +62,22 @@ class OperationsTest(unittest.TestCase):
         self.assertEqual(self.state('game')['inven']['problem_at'], '2026-12-12T23:55:00Z')
         self.assertEqual(self.state('game')['inven']['success_at'], '2026-12-12T23:59:00Z')
 
+    def test_unfinished_news_list_retains_success_and_does_not_expose_warnings(self):
+        self.add()
+        self.add(3, 'game', {'status': 'completed', 'observed_sites': ['inven', 'gamemeca'],
+                             'incomplete_sites': ['inven', 'gameinsight', 'private'],
+                             'warnings': ['sensitive'], 'missing_sites': ['gameinsight'], 'decision_count': 0})
+        state = self.state('game')
+        self.assertEqual(state['pipeline']['status'], 'partial')
+        self.assertEqual(state['inven']['status'], 'partial')
+        self.assertEqual(state['inven']['success_at'], '2026-12-12T23:50:00Z')
+        self.assertEqual(state['gamemeca']['status'], 'success')
+        self.assertEqual(state['gameinsight']['status'], 'failure')
+        self.assertNotIn('private', str(state))
+        self.assertNotIn('sensitive', str(state))
+        self.add(5)
+        self.assertEqual(self.state('game')['inven']['status'], 'success')
+
     def test_daily_cost_rotation_tracks_late_clients_without_rewinding_health(self):
         self.add(5)
         self.add(0, 'game', {'status': 'failed'})

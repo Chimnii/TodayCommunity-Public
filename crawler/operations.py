@@ -108,9 +108,13 @@ def _state(result, lane, timestamp):
         health = {'pipeline': 'success' if result.get('status') == 'completed' else 'failure'}
     else:
         health = result_health(result, group)
+    if lane == 'game':
+        for name in result.get('incomplete_sites', []):
+            if name in _SOURCES['game'] and health.get('source:' + name) == 'success':
+                health['source:' + name] = 'partial'
     if result.get('status') == 'failed':
         health['pipeline'] = 'failure'
-    elif result.get('status') == 'partial' or any(v in ('critical', 'failure') for v in health.values()):
+    elif result.get('status') == 'partial' or any(v in ('critical', 'failure', 'partial') for v in health.values()):
         health['pipeline'] = 'partial' if health['pipeline'] == 'success' else health['pipeline']
     # json_patch should retain the last real outcome while another AI
     # source runs on its own six-hour clock (or waits for Retry-After).
