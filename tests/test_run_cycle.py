@@ -36,6 +36,7 @@ from crawler.parsers.dcinside import DcinsidePost
 from crawler.runtime import (
     BACKFILL_PHASE,
     HOT_PHASE,
+    CycleBlocked,
     CycleRuntime,
     RuntimeLimitReached,
 )
@@ -350,6 +351,141 @@ class CrawlCycleTests(unittest.TestCase):
         self.assertEqual(summary.stop_reason, "historical_extension_paused")
         self.assertEqual(recent_coverage_sample(cycle.coverage, []),
                          {"id_window": 101, "open_gaps": 0, "unchecked_ids": 0})
+
+    def _make_unordered_gap_scan(self, pages=None, *, blocked=None):
+        key = "dcinside-singularity"
+        settings = replace(config(), recent_first=True)
+        old = "2026-07-15 20:56:00"
+        pages = {3: page_html(row(101, old), row(40, old), row(100, old, upvotes=5)),
+                 7: page_html(row(60, old), row(59, old)), **(pages or {})}
+        fetch = MappingFetcher(pages, blocked_page=blocked)
+        cycle = CrawlCycle(target=get_target(key), config=settings, runtime=runtime(settings),
+                           fetcher=fetch, cycle_started_at=FIXED_NOW, mode=CYCLE_MODE_BACKFILL)
+        cycle.coverage = [CoverageInterval(key, a, b) for a, b in [(20, 58), (61, 98), (101, 120)]]
+        cycle._recent_id_ranges = {2: (101, 120), 4: (85, 98), 6: (61, 67), 8: (50, 58)}
+        return cycle, fetch
+
+    def test_repeated_bump_on_newest_gap_still_allows_other_bounded_repairs(self):
+        cycle, fetch = self._make_unordered_gap_scan()
+        result = cycle._run_historical_backfill()
+        self.assertEqual(fetch.requested_pages, [3, 7])
+        self.assertEqual(result.stop_reason, "recent_gaps_probed_after_unordered")
+        self.assertEqual((result.status, result.target_complete), ("partial", False))
+        self.assertEqual((result.committed_intervals, result.matched_posts), (1, 1))
+        self.assertEqual((result.confirmed_absences, result.deleted_posts), (0, 0))
+        self.assertEqual(cycle.source_state.state_metadata["history_page_hint"], 3)
+        self.assertNotIn("history_frontier_exhausted", cycle.source_state.state_metadata)
+        self.assertEqual(select_history_target(cycle.coverage), (100, "gap"))
+        self.assertEqual(recent_coverage_sample(cycle.coverage, []),
+                         {"id_window": 101, "open_gaps": 1, "unchecked_ids": 2})
+
+    def test_optional_gap_requests_never_certify_missing_unordered_or_outside_ids(self):
+        old = "2026-07-15 20:56:00"
+        fresh = "2026-07-16 20:56:00"
+        for scenario, html in {
+            "outside": page_html(row(60, old), row(19, old)),
+            "moved": page_html(row(58, old), row(57, old)),
+            "unordered": page_html(row(60, old), row(2, old), row(59, old)),
+            "missing": page_html(row(61, old), row(58, old)),
+            "suffix": page_html(row(60, old), row(59, fresh)),
+            "broken": page_html(row(60, old), row(59, "")),
+        }.items():
+            with self.subTest(scenario=scenario):
+                cycle, fetch = self._make_unordered_gap_scan({7: html})
+                before = list(cycle.coverage)
+                result = cycle._run_historical_backfill()
+                self.assertEqual(fetch.requested_pages, [3, 7])
+                self.assertEqual(cycle.coverage, before)
+                self.assertEqual(cycle.coverage_absences, [])
+                self.assertEqual((result.committed_intervals, result.deleted_posts), (0, 0))
+                self.assertEqual((result.status, result.target_complete), ("partial", False))
+
+    def test_other_gaps_stop_on_incomplete_input_block_or_reappearing_id(self):
+        old = "2026-07-15 20:56:00"
+        cycle, fetch = self._make_unordered_gap_scan({3: page_html(row(100, old), row(99, ""))})
+        result = cycle._run_historical_backfill()
+        self.assertEqual(fetch.requested_pages, [3])
+        self.assertEqual((result.committed_intervals, result.target_complete), (0, False))
+        cycle, fetch = self._make_unordered_gap_scan(blocked=7)
+        with self.assertRaises(CycleBlocked):
+            cycle._run_historical_backfill()
+        self.assertEqual(fetch.requested_pages, [3, 7])
+        cycle, fetch = self._make_unordered_gap_scan()
+        cycle.coverage_absences = [CoverageAbsence("dcinside-singularity", 59, 1, 2, 60, 58)]
+        result = cycle._run_historical_backfill()
+        self.assertEqual(result.stop_reason, "absence_invalidated_reselect")
+        self.assertEqual((result.committed_intervals, result.deleted_posts), (0, 0))
+        self.assertEqual(cycle.coverage_absences, [])
+
+    def test_bounded_older_probe_requires_consistent_fresh_ordered_steps(self):
+        cycle, fetch = self._make_unordered_gap_scan()
+        cycle._recent_id_ranges = {2: (101, 120), 4: (61, 80), 5: (41, 60), 6: (21, 40)}
+        self.assertEqual(cycle._interior_probe_page(10), 0)
+        cycle.observed_head_last_page = 7
+        self.assertEqual(cycle._interior_probe_page(10), 7)
+        cycle.observed_head_last_page = 6
+        self.assertEqual(cycle._interior_probe_page(10), 0)
+        cycle.observed_head_last_page = 99
+        cycle._recent_id_ranges[4] = (70, 105)
+        self.assertEqual(cycle._interior_probe_page(10), 0)
+        cycle._recent_id_ranges[4] = (61, 63)
+        self.assertEqual(cycle._interior_probe_page(10), 0)
+        self.assertEqual(fetch.requested_pages, [])
+
+    def test_alternate_repair_limits_distinct_probes_and_preserves_latest_gap(self):
+        old = "2026-07-15 20:56:00"
+        key = "dcinside-singularity"
+        pages = {p: page_html(row(260 - p * 15, old), row(248 - p * 15, old), row(259 - p * 15, old))
+                 for p in range(5, 14, 2)}
+        # Consecutive unordered pages cannot authorize any coverage.
+        cycle, fetch = self._make_unordered_gap_scan(pages)
+        cycle.coverage = [CoverageInterval(key, 221 - i * 30, 248 - i * 30) for i in range(7)]
+        cycle._recent_id_ranges = {2 + i * 2: (221 - i * 30, 248 - i * 30) for i in range(7)}
+        before = list(cycle.coverage)
+        result = cycle._run_historical_backfill()
+        self.assertEqual(fetch.requested_pages, [3, 5, 7, 9, 11])
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(cycle.coverage, before)
+
+    def test_optional_gap_position_does_not_authorize_the_predicted_interval(self):
+        old = "2026-07-15 20:56:00"
+        key = "dcinside-singularity"
+        for actual in [80, 92, 119]:
+            with self.subTest(actual=actual):
+                cycle, fetch = self._make_unordered_gap_scan({
+                    3: page_html(row(201, old), row(50, old), row(200, old)),
+                    9: page_html(row(actual, old), row(actual - 1, old)),
+                })
+                cycle.observed_head_last_page = 100
+                cycle.coverage = [CoverageInterval(key, a, b) for a, b in
+                                  [(201, 248), (101, 180), (21, 60)]]
+                cycle._recent_id_ranges = {2: (201, 220), 4: (161, 180), 5: (141, 160), 6: (121, 140)}
+                before = list(cycle.coverage)
+                result = cycle._run_historical_backfill()
+                self.assertEqual(fetch.requested_pages, [3, 9])
+                self.assertEqual(result.committed_intervals, int(actual <= 100))
+                expected = before + ([CoverageInterval(key, actual - 1, actual)] if actual <= 100 else [])
+                self.assertEqual({item.key for item in cycle.coverage}, {item.key for item in expected})
+                self.assertEqual(select_history_target(cycle.coverage), (200, "gap"))
+                self.assertEqual((result.confirmed_absences, result.deleted_posts), (0, 0))
+
+    def test_optional_gap_requests_respect_remaining_time_and_the_recent_window(self):
+        cycle, fetch = self._make_unordered_gap_scan()
+        original = cycle._fetch_page
+        def limited(page, phase, **kwargs):
+            if page == 7:
+                raise RuntimeLimitReached(scope="cycle", phase=phase, reason="request_timeout_budget")
+            return original(page, phase, **kwargs)
+        with patch.object(cycle, "_fetch_page", side_effect=limited):
+            result = cycle._run_historical_backfill()
+        self.assertEqual((result.status, result.stop_reason), ("partial", "request_timeout_budget"))
+        self.assertEqual(fetch.requested_pages, [3])
+        self.assertEqual(result.committed_intervals, 0)
+        cycle, fetch = self._make_unordered_gap_scan()
+        cycle.coverage[-1] = CoverageInterval("dcinside-singularity", 101, 4160)
+        result = cycle._run_historical_backfill()
+        self.assertEqual(fetch.requested_pages, [3])
+        self.assertEqual(result.committed_intervals, 0)
 
     def test_recent_coverage_counts_clipped_holes_without_claiming_a_post_count(self):
         key = "dcinside-singularity"

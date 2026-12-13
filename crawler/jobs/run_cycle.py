@@ -64,6 +64,8 @@ DEFAULT_MIN_REQUEST_INTERVAL_SECONDS = 10.0
 DEFAULT_DEEP_RESERVED_SECONDS = 5 * 60.0
 DEFAULT_BLOCK_COOLDOWN_HOURS = 6.0
 DEFAULT_TRANSIENT_FETCH_ATTEMPTS = 2
+RECENT_COVERAGE_IDS = 4096
+MAX_ALTERNATE_GAP_PAGES = 4
 
 CYCLE_MODE_FULL = "full"
 CYCLE_MODE_HOT = "hot"
@@ -126,6 +128,7 @@ class PageSnapshot:
     last_page: Optional[int] = None
     can_prove_last_page: bool = False
     pagination_clamped: bool = False
+    parse_complete: bool = True
 
     @property
     def newest_created_at(self) -> datetime:
@@ -596,12 +599,120 @@ class CrawlCycle:
             return summary
         except CoverageOrderUnsafe as exc:
             summary = self.summaries[-1]
+            if self.config.recent_first:
+                return self._probe_other_recent_gaps(summary, exc.snapshot)
             return self._continue_history_after_unordered_page(
                 summary,
                 exc.snapshot,
             )
         finally:
             self._historical_phase_active = False
+
+    def _probe_other_recent_gaps(
+        self, summary: PhaseSummary, first: PageSnapshot,
+    ) -> PhaseSummary:
+        """An unsafe first retry must not monopolize every scheduled scan.
+
+        Keep its hint and partial status. Only a fresh ordered response inside
+        the existing frontier can fill an interior gap. Never infer absence,
+        completion, or an end of history from these optional requests.
+        """
+        summary.status = "partial"
+        summary.target_complete = False
+        summary.stop_reason = "page_order_not_coverage_safe"
+        self.source_state.state_metadata["history_page_hint"] = first.page
+        self.source_state.state_metadata["history_order_unsafe_page"] = first.page
+        self.pending_absence = None
+        self.absence_recheck_page = None
+        summary.matched_posts += self._persist_collection_safe_eligible(first.posts)
+        if not first.parse_complete:
+            return summary
+
+        ordered = sorted(self._effective_coverage(), key=lambda row: -row.newest_post_id)
+        if len(ordered) < 2 or not self.coverage:
+            return summary
+        head = max(row.newest_post_id for row in self.coverage)
+        floor = max(head - RECENT_COVERAGE_IDS + 1, min(row.oldest_post_id for row in self.coverage))
+        visited = {page for phase in self.summaries for page in phase.pages}
+        # Plan one small batch against a single set of ordered observations.
+        # Combining a shifted reply with the preceding scan's tail can turn
+        # one page of drift into a misleading speed for all remaining gaps.
+        probes = []
+        for newer, older in zip(ordered, ordered[1:]):
+            high = newer.oldest_post_id - 1
+            low = max(floor, older.newest_post_id + 1)
+            if high < floor or len(probes) >= MAX_ALTERNATE_GAP_PAGES:
+                break
+            if low > high:
+                continue
+            page = self._interior_probe_page((low + high) // 2)
+            if not page or page in visited:
+                continue
+            visited.add(page)
+            probes.append((page, low, high))
+
+        for page, low, high in probes:
+            if any(row.oldest_post_id <= low and row.newest_post_id >= high
+                   for row in self.coverage):
+                continue
+            try:
+                snapshot = self._fetch_backfill_page(page, summary, allow_unordered=True)
+            except RuntimeLimitReached as exc:
+                summary.stop_reason = exc.reason
+                break
+            except CoverageChanged as exc:
+                self._update_summary(summary, PageSnapshot(page=exc.page, posts=exc.posts))
+                self.source_state.state_metadata["history_page_hint"] = exc.page
+                summary.stop_reason = "absence_invalidated_reselect"
+                break
+
+            summary.stop_reason = "recent_gaps_probed_after_unordered"
+            if not snapshot.coverage_ordered:
+                summary.matched_posts += self._persist_collection_safe_eligible([
+                    post for post in snapshot.posts if low <= int(post.external_post_id) <= high
+                ])
+                if not snapshot.parse_complete:
+                    break
+                continue
+            eligible = self._eligible_posts(snapshot.posts)
+            ids = [int(post.external_post_id) for post in eligible]
+            if not ids or min(ids) < floor or max(ids) > head:
+                continue
+            if not any(low <= post_id <= high for post_id in ids):
+                continue
+            if not finalization_eligibility_is_id_suffix(snapshot.posts, self.finalization_cutoff):
+                summary.stop_reason = "history_page_eligibility_not_id_suffix"
+                break
+            committed = self._commit_finalized_page(snapshot.posts)
+            if committed:
+                summary.committed_intervals += 1
+                summary.matched_posts += count_qualifying(eligible, self.target)
+        return summary
+
+    def _interior_probe_page(self, target_id: int) -> int:
+        """Estimate a request position only for an already bounded ID gap."""
+        page = self._recent_gap_hint(target_id, 0)
+        if page:
+            return page
+        # Older gaps can fall just beyond the last page fetched today. Use
+        # the median movement of recent ordered pages only when consistent.
+        tail = sorted(self._recent_id_ranges.items())[-8:]
+        if len(tail) < 4 or not self.observed_head_last_page:
+            return 0
+        last, (low, high) = tail[-1]
+        if target_id >= low:
+            return 0
+        steps = []
+        for (a, (amin, amax)), (b, (bmin, bmax)) in zip(tail, tail[1:]):
+            if amin <= bmax:
+                return 0
+            steps.append(((amax + amin) - (bmax + bmin)) / (2 * (b - a)))
+        steps.sort()
+        if steps[0] <= 0 or steps[-1] > 2 * steps[0]:
+            return 0
+        distance = ((low + high) / 2 - target_id) / steps[len(steps) // 2]
+        page = last + max(1, round(distance))
+        return page if page <= self.observed_head_last_page else 0
 
     def _continue_history_after_unordered_page(
         self,
@@ -1405,6 +1516,7 @@ class CrawlCycle:
             fetch_order=request_slot.request_number,
             coverage_ordered=parser.diagnostics.is_coverage_safe,
             navigation_valid=navigation.is_valid,
+            parse_complete=parser.diagnostics.is_complete,
             current_page=navigation.current_page,
             last_page=navigation.last_page,
             can_prove_last_page=navigation.can_prove_last_page,
@@ -1801,7 +1913,7 @@ def recent_coverage_sample(intervals, absences):
     if not intervals:
         return None
     high = max(row.newest_post_id for row in intervals)
-    low = max(high - 4095, min(row.oldest_post_id for row in intervals))
+    low = max(high - RECENT_COVERAGE_IDS + 1, min(row.oldest_post_id for row in intervals))
     cursor = low
     gaps = remaining = 0
     for row in normalize_effective_coverage(intervals, absences):
