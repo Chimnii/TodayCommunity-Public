@@ -894,8 +894,9 @@ CREATE TABLE IF NOT EXISTS ai_practice_queue (
  processed_instruction_version TEXT,
  processed_content_hash TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_ai_practice_queue_ready
- ON ai_practice_queue(status, next_attempt_at, work_kind, source_key, last_attempt_at, discovered_at);
+CREATE INDEX IF NOT EXISTS idx_ai_acquisition_failures
+ ON ai_practice_queue(status,source_key)
+ WHERE status IN ('retry','blocked','oversized');
 CREATE INDEX IF NOT EXISTS idx_ai_practice_queue_source
  ON ai_practice_queue(source_key,work_kind,last_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_ai_queue_pick
