@@ -38,23 +38,20 @@ async function list(db, params) {
   const page = match ? Number(match[3]) : 1;
   const boundary = match ? Number(match[2]) : null;
   const order = previous ? "ASC" : "DESC";
-  // Bound candidate reads even when many saved posts have become hidden/private.
+  // Both joins are one-to-one. Keep hidden slots for the cursor, in ID order,
+  // without copying and sorting a 512-row temporary table.
   const candidates = await rows(db, `
-    WITH candidates AS MATERIALIZED (
-      SELECT id, post_id, saved_at FROM shared_favorites
-      ${boundary ? `WHERE id ${previous ? ">" : "<"} ?` : ""}
-      ORDER BY id ${order} LIMIT ${MAX_SCAN}
-    )
     SELECT f.id AS favorite_id, f.saved_at, p.id AS post_id,
       p.archive_key, p.source_key, p.external_post_id, p.title, p.post_url,
       p.original_title, p.summary, p.publisher, p.content_kind, p.evidence_level,
       p.created_at_raw, p.created_at_basis, p.created_at_precision, p.fetched_at, p.first_seen_at,
       p.subject, p.created_at, p.upvotes, p.comments, p.last_seen_at,
       CASE WHEN ${visible} THEN 1 ELSE 0 END AS visible
-    FROM candidates f
+    FROM shared_favorites f
     LEFT JOIN posts p ON p.id = f.post_id
     LEFT JOIN archives a ON a.archive_key = p.archive_key
-    ORDER BY f.id ${order}
+    ${boundary ? `WHERE f.id ${previous ? ">" : "<"} ?` : ""}
+    ORDER BY f.id ${order} LIMIT ${MAX_SCAN}
   `, boundary ? [boundary] : []);
   const matches = candidates.filter(item => item.visible === 1);
   const selected = matches.slice(0, PAGE_SIZE);
@@ -64,14 +61,19 @@ async function list(db, params) {
   const last = scanned?.favorite_id ?? boundary;
   const hasPrevious = previous ? page > 1 && more : page > 1;
   const hasNext = previous ? true : more;
-  const counts = await rows(db, `SELECT count(*) AS total_posts, max(f.saved_at) AS latest_seen_at
-    FROM shared_favorites f CROSS JOIN posts p ON p.id = f.post_id
-    CROSS JOIN archives a ON a.archive_key = p.archive_key WHERE ${visible}`);
+  // A short first scan covers the entire collection, including rows beyond
+  // the displayed page. Compute the same visible-only summary from it.
+  const summary = !boundary && candidates.length < MAX_SCAN
+    ? { total_posts: matches.length, latest_seen_at: matches.reduce((latest, item) =>
+      latest === null || item.saved_at > latest ? item.saved_at : latest, null) }
+    : (await rows(db, `SELECT count(*) AS total_posts, max(f.saved_at) AS latest_seen_at
+        FROM shared_favorites f CROSS JOIN posts p ON p.id = f.post_id
+        CROSS JOIN archives a ON a.archive_key = p.archive_key WHERE ${visible}`))[0];
   const catalog = await rows(db, `SELECT archive_key, display_name, description, content_kind, display_order
     FROM archives WHERE is_public = 1 ORDER BY display_order, archive_key`);
   return {
     target: "favorites", archives: [...catalog, { archive_key: "all", display_name: "모두", content_kind: "mixed", display_order: 100 }],
-    summary: counts[0], sources: [], runs: [],
+    summary, sources: [], runs: [],
     posts: (previous ? selected.reverse() : selected).map(({ visible: _visible, ...post }) => post),
     pagination: {
       mode: "sequential", bounded_scan: true, page, page_size: PAGE_SIZE, quick_page_count: 0,
@@ -99,8 +101,10 @@ export async function onRequest(context) {
         if (!ids.length || ids.length > 100 || ids.includes(null)) {
           throw new RequestError(400, "글 번호가 올바르지 않습니다.");
         }
+        // Most listed IDs have no star. Probe the unique saved IDs before
+        // checking post visibility, so unsaved IDs don't read posts or archives.
         const items = await rows(db, `SELECT f.post_id FROM shared_favorites f
-          JOIN posts p ON p.id = f.post_id JOIN archives a ON a.archive_key = p.archive_key
+          CROSS JOIN posts p ON p.id = f.post_id CROSS JOIN archives a ON a.archive_key = p.archive_key
           WHERE f.post_id IN (${ids.map(() => "?").join(",")}) AND ${visible}`, ids);
         result = { post_ids: items.map(item => item.post_id) };
       } else {

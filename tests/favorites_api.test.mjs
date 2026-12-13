@@ -91,6 +91,49 @@ test("retiring Zeus preserves shared saves while hiding them from every favorite
   } finally { data.sqlite.close(); }
 });
 
+test("star lookups probe the saves index before checking public visibility", async () => {
+  const data = await fixture(65);
+  try {
+    data.sqlite.exec(`INSERT INTO shared_favorites(post_id) VALUES(1),(2),(3);
+      UPDATE archives SET is_public=0 WHERE archive_key='game-news';
+      UPDATE posts SET status='hidden' WHERE id=3`);
+    const query = "ids=" + Array.from({ length: 30 }, (_, i) => i + 1).join(",") + ",1";
+    assert.deepEqual((await request(data, { query })).body.post_ids, [1]);
+    const probe = data.queries.find(q => q.sql.includes("SELECT f.post_id FROM shared_favorites"));
+    const plan = data.sqlite.prepare("EXPLAIN QUERY PLAN " + probe.sql).all(...probe.values);
+    const reads = plan.map(row => row.detail).filter(detail => /^(?:SCAN|SEARCH) [fpa] /.test(detail));
+    assert.match(reads[0], /^SEARCH f USING COVERING INDEX/);
+    assert.ok(reads.slice(1).every(detail => detail.startsWith("SEARCH ")));
+  } finally { data.sqlite.close(); }
+});
+
+test("a complete favorites scan derives the same visible count and latest date, even off page", async () => {
+  const data = await fixture(65);
+  try {
+    const empty = (await request(data)).body;
+    assert.deepEqual(empty.summary, { total_posts: 0, latest_seen_at: null });
+    data.sqlite.exec(`INSERT INTO shared_favorites(post_id, saved_at)
+      SELECT id, CASE WHEN id IN (64, 65) THEN '2026-10-31T20:00:00Z'
+        WHEN id=1 THEN '2026-10-30T18:00:00Z' ELSE '2026-10-12T00:00:00Z' END
+      FROM posts ORDER BY id;
+      UPDATE posts SET status='hidden' WHERE id=65;
+      UPDATE archives SET is_public=0 WHERE archive_key='game-news'`);
+    const first = (await request(data)).body;
+    assert.equal(first.posts.length, 30);
+    assert.ok(!first.posts.some(p => p.post_id === 1));
+    assert.deepEqual(first.summary, { total_posts: 32, latest_seen_at: "2026-10-30T18:00:00Z" });
+    const counts = () => data.queries.filter(q => q.sql.includes("AS total_posts"));
+    assert.equal(counts().length, 0);
+    const second = (await request(data, { query: `cursor=${first.pagination.next_cursor}` })).body;
+    assert.deepEqual(second.summary, first.summary);
+    assert.equal(counts().length, 1);
+    assert.deepEqual(second.posts.map(p => p.post_id), [3, 1]);
+    const saved = data.queries.find(q => q.sql.includes("f.id AS favorite_id"));
+    const plan = data.sqlite.prepare("EXPLAIN QUERY PLAN " + saved.sql).all(...saved.values);
+    assert.ok(plan.every(row => !/TEMP B-TREE|MATERIALIZE/.test(row.detail)));
+  } finally { data.sqlite.close(); }
+});
+
 test("invisible candidates are bounded and empty pages retain continuation", async () => {
   const data = await fixture(600);
   try {
@@ -101,7 +144,11 @@ test("invisible candidates are bounded and empty pages retain continuation", asy
     const next = (await request(data, { query: `cursor=${first.pagination.next_cursor}` })).body;
     assert.equal(next.posts.length, 30);
     assert.equal(next.posts[0].post_id, 80);
-    assert.ok(data.queries.filter(q => q.sql.includes("WITH candidates")).every(q => q.count <= 512));
+    const scans = data.queries.filter(q => q.sql.includes("f.id AS favorite_id"));
+    assert.deepEqual(scans.map(q => q.count), [512, 88]);
+    assert.deepEqual(first.summary, next.summary);
+    assert.equal(first.summary.total_posts, 80);
+    assert.equal(data.queries.filter(q => q.sql.includes("AS total_posts")).length, 2);
   } finally { data.sqlite.close(); }
 });
 
