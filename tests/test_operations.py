@@ -209,7 +209,7 @@ class OperationsTest(unittest.TestCase):
              'committed_intervals': 36, 'unordered_pages': [7121, 7122, 7121]},
             {'run_type': 'backfill_history', 'status': 'partial', 'stop_reason': 'request_timeout_budget',
              'committed_intervals': 88}]}
-        row['recent_coverage'] = {'id_window': 4096, 'open_gaps': 0, 'unchecked_ids': 0,
+        row['recent_coverage'] = {'id_window': 4096, 'open_gaps': 0, 'unchecked_ids': 0, 'seen_in_gaps': 0,
                                   'data': 'unsent'}
         self.add(0, 'finalize', {'status': 'partial', 'results': [row]})
         state = self.state('finalize')
@@ -219,14 +219,20 @@ class OperationsTest(unittest.TestCase):
         self.assertEqual((state[key]['id_window'], state[key]['open_gaps'], state[key]['unchecked_ids']),
                          (4096, 0, 0))
         self.assertNotIn('unsent', str(state))
+        self.assertEqual(state[key]['seen_in_gaps'], 0)
         self.assertNotIn('7121', str(state))
         self.add(1, 'finalize', {'status': 'failed', 'results': [{**row, 'persistence_error': 'PRIVATE'}]})
         self.assertEqual(self.state('finalize')[key]['status'], 'failure')
         self.assertNotIn('id_window', self.state('finalize')[key])
         self.assertNotIn('unchecked_ids', self.state('finalize')[key])
+        self.assertNotIn('seen_in_gaps', self.state('finalize')[key])
         self.add(2, 'finalize', {'status': 'failed', 'results': [{'target': key, 'status': 'failed'}]})
         self.assertNotIn('intervals', self.state('finalize')[key])
         self.assertNotIn('unordered', self.state('finalize')[key])
+        for i, seen in enumerate((3, True, 4, -1, '1', None), start=3):
+            row['recent_coverage'].update(open_gaps=1, unchecked_ids=3, seen_in_gaps=seen)
+            self.add(i, 'finalize', {'status': 'partial', 'results': [row]})
+            self.assertEqual(self.state('finalize')[key].get('seen_in_gaps'), 3 if i == 3 else None)
 
     def test_analytics_snapshots_are_separate_and_rotate(self):
         with patch('crawler.operations._read_account_daily_usage') as read, patch.object(

@@ -227,7 +227,7 @@ test("finalization progress exposes only bounded aggregate counts", async t => {
   db.sqlite.prepare("INSERT INTO operations_lanes VALUES (?,?,?)").run("finalize", new Date().toISOString(),
     JSON.stringify({
       "dcinside-singularity": { status: "partial", intervals: 36, unordered: 3, pages: ["PRIVATE"],
-        id_window: 4096, open_gaps: 4, unchecked_ids: 81 },
+        id_window: 4096, open_gaps: 4, unchecked_ids: 81, seen_in_gaps: 34 },
       "dcinside-ai-utilize": { status: "failure", intervals: "PRIVATE", unordered: -1,
         id_window: 2048, open_gaps: 20, unchecked_ids: 19 },
     }));
@@ -235,7 +235,20 @@ test("finalization progress exposes only bounded aggregate counts", async t => {
   assert.equal(events[0].intervals, 36);
   assert.equal(events[0].unordered, 3);
   assert.deepEqual([events[0].id_window, events[0].open_gaps, events[0].unchecked_ids], [4096, 4, 81]);
+  assert.equal(events[0].seen_in_gaps, 34);
   assert.ok(!("id_window" in events[1]) && !("open_gaps" in events[1]) && !("unchecked_ids" in events[1]));
   assert.ok(!("intervals" in events[1]) && !("unordered" in events[1]));
   assert.doesNotMatch(JSON.stringify(events), /PRIVATE/u);
+});
+
+test("finalization observations must be a subset of the remaining unverified numbers", async t => {
+  const db = database(t);
+  const statement = db.sqlite.prepare("INSERT OR REPLACE INTO operations_lanes VALUES (?,?,?)");
+  for (const seen of [0, 5, -1, 6, "3", true, 1.1, null]) {
+    statement.run("finalize", new Date().toISOString(), JSON.stringify({
+      "dcinside-singularity": { status: "partial", id_window: 100, open_gaps: 1, unchecked_ids: 5, seen_in_gaps: seen },
+    }));
+    const { events } = (await (await get(db)).json()).lanes.find(row => row.lane === "finalize");
+    assert.equal(events[0].seen_in_gaps, [0, 5].includes(seen) ? seen : undefined);
+  }
 });

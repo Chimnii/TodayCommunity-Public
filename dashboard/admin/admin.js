@@ -377,12 +377,14 @@ function renderOperations(report) {
   const gaps = report.dc.flatMap(({ source_key: key }) => {
     const sample = lastCheck.get(key);
     if (!sample?.id_window) return [];
-    const count = sample.unchecked_ids ? `${number(sample.open_gaps)}구간의 번호 ${number(sample.unchecked_ids)}개 미확인` : "미확인 구간 없음";
-    return [`${sourceNames[key] || key} · 직전 검사 범위의 최근 번호 ${number(sample.id_window)}개 중 ${count}`];
+    const count = sample.unchecked_ids ? `${number(sample.open_gaps)}구간의 번호 ${number(sample.unchecked_ids)}개 미확정` : "미확정 구간 없음";
+    const seen = sample.unchecked_ids && Number.isSafeInteger(sample.seen_in_gaps)
+      ? ` · 이 중 직전 검사에서 본 글 ${number(sample.seen_in_gaps)}개` : "";
+    return [`${sourceNames[key] || key} · 최근 번호 ${number(sample.id_window)}개 중 ${count}${seen}`];
   });
   if (gaps.length) {
     for (const line of gaps) root.append(opsElement("p", line));
-    root.append(opsElement("p", "번호 사이에 삭제 글이나 결번도 있을 수 있어요. 실제로 빠진 글 수는 알 수 없습니다."));
+    root.append(opsElement("p", "직접 본 글도 페이지 순서를 확인하기 전까지는 미확정 구간에 남습니다. 삭제 글이나 결번도 있어 실제 누락 수는 알 수 없어요."));
   }
   const ai = new Map(report.ai.map(item => [item.source_key.replace(/^ai-practice-/, ""), item]));
   const data = [];

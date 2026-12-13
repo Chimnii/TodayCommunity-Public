@@ -19,6 +19,7 @@ from crawler.jobs.run_cycle import (
     CYCLE_MODE_HOT,
     CrawlCycle,
     CycleConfig,
+    PhaseSummary,
     finalization_eligibility_is_id_suffix,
     recent_coverage_sample,
     select_history_target,
@@ -341,6 +342,12 @@ class CrawlCycleTests(unittest.TestCase):
                            mode=CYCLE_MODE_BACKFILL, client=client)
         result = cycle._run_recent_finalization()
         self.assertEqual(result.unordered_pages, [1, 4])
+        # The cutoff probe and later scan count twice in diagnostics only.
+        self.assertEqual(result.pages.count(4), 2)
+        self.assertEqual(result.unverified_responses, {"edge_disorder": 3})
+        self.assertEqual(cycle._result("partial", [result])["recent_coverage"], {
+            "id_window": 5, "open_gaps": 1, "unchecked_ids": 2, "seen_in_gaps": 2,
+        })
         self.assertEqual(result.status, "partial")
         self.assertFalse(result.target_complete)
         self.assertEqual(result.stop_reason, "ordered_pages_saved_with_gap")
@@ -532,6 +539,26 @@ class CrawlCycleTests(unittest.TestCase):
         self.assertEqual(fetch.requested_pages, [3])
         self.assertEqual(result.committed_intervals, 0)
 
+    def test_unverified_response_diagnostics_never_extend_coverage(self):
+        settings = replace(config(), recent_first=True)
+        pages = {
+            1: page_html(*(row(n, "2026-07-15 20:45:00") for n in (109, 105, 107, 104))),
+            2: page_html(row(103, "2026-07-15 20:45:00"), row(102, "unreadable")),
+        }
+        cycle = CrawlCycle(target=get_target("dcinside-singularity"), config=settings,
+                           runtime=runtime(settings), fetcher=MappingFetcher(pages),
+                           cycle_started_at=FIXED_NOW, mode=CYCLE_MODE_BACKFILL)
+        summary = PhaseSummary("finalize_recent")
+        for page in (1, 2):
+            snapshot = cycle._fetch_backfill_page(page, summary, allow_unordered=True)
+            self.assertFalse(snapshot.coverage_ordered)
+        self.assertEqual(summary.unverified_responses, {"interior_disorder": 1, "incomplete_parse": 1})
+        self.assertNotIn("unverified_responses", summary.metadata())
+        self.assertNotIn("109", summary.metadata())
+        self.assertEqual(cycle.coverage, [])
+        self.assertEqual(cycle.coverage_absences, [])
+        self.assertEqual(cycle._recent_seen_ids, {109, 105, 107, 104, 103})
+
     def test_recent_coverage_counts_clipped_holes_without_claiming_a_post_count(self):
         key = "dcinside-singularity"
         self.assertIsNone(recent_coverage_sample([], []))
@@ -542,6 +569,12 @@ class CrawlCycleTests(unittest.TestCase):
                          {"id_window": 4096, "open_gaps": 3, "unchecked_ids": 5})
         self.assertEqual(recent_coverage_sample(intervals, absences),
                          {"id_window": 4096, "open_gaps": 2, "unchecked_ids": 3})
+        # 7904 is outside, 7921 and 11998 are confirmed absences, 12000 is
+        # covered, and 11999 is visible twice but remains inside an open gap.
+        observed = [7904, 7905, 7921, 11998, 11999, 11999, 12000, 12001]
+        self.assertEqual(recent_coverage_sample(intervals, absences, observed),
+                         {"id_window": 4096, "open_gaps": 2, "unchecked_ids": 3, "seen_in_gaps": 2})
+        self.assertEqual(recent_coverage_sample(intervals, absences, set())["seen_in_gaps"], 0)
         self.assertEqual(recent_coverage_sample([CoverageInterval(key, 1, 3)], absences),
                          {"id_window": 3, "open_gaps": 0, "unchecked_ids": 0})
 

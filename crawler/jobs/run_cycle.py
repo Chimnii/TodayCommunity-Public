@@ -155,6 +155,8 @@ class PhaseSummary:
     oldest_seen_at: str = ""
     pages: List[int] = field(default_factory=list)
     unordered_pages: List[int] = field(default_factory=list)
+    # Counts of responses (including retries) in the job output only.
+    unverified_responses: Dict[str, int] = field(default_factory=dict)
 
     def metadata(self) -> str:
         return json.dumps(
@@ -272,6 +274,9 @@ class CrawlCycle:
         # Current-cycle navigation hints only. A history check always issues
         # a new request and verifies the page before using it as evidence.
         self._recent_id_ranges: Dict[int, tuple[int, int]] = {}
+        # Positive observations for this diagnostic only. Never consult these
+        # IDs for range selection, absence, completion, or persistence.
+        self._recent_seen_ids: set[int] = set()
         self._bumped_cutoff_probe = False
         self.target_board_id = board_id_from_url(target.board_url)
         # Historical exhaustion needs fresh page-1 end-navigation evidence
@@ -1363,6 +1368,9 @@ class CrawlCycle:
             raise
         self._update_summary(summary, snapshot)
         if self.config.recent_first and summary.run_type in {"finalize_recent", "backfill_history"}:
+            self._recent_seen_ids.update(
+                int(post.external_post_id) for post in self._eligible_posts(snapshot.posts)
+            )
             self._recent_id_ranges.pop(page, None)
             if snapshot.coverage_ordered and snapshot.navigation_valid and snapshot.posts:
                 ids = [int(post.external_post_id) for post in snapshot.posts]
@@ -1688,8 +1696,16 @@ class CrawlCycle:
         summary.scanned_pages += 1
         summary.scanned_posts += len(snapshot.posts)
         summary.pages.append(snapshot.page)
-        if not snapshot.coverage_ordered and snapshot.page not in summary.unordered_pages:
-            summary.unordered_pages.append(snapshot.page)
+        if not snapshot.coverage_ordered:
+            if snapshot.page not in summary.unordered_pages:
+                summary.unordered_pages.append(snapshot.page)
+            reason = "incomplete_parse"
+            if snapshot.parse_complete:
+                ids = [int(post.external_post_id) for post in snapshot.posts]
+                edges = ids[0] == max(ids) and ids[-1] == min(ids)
+                reason = "interior_disorder" if edges else "edge_disorder"
+            counts = summary.unverified_responses
+            counts[reason] = counts.get(reason, 0) + 1
         oldest = canonical_utc(snapshot.oldest_created_at)
         if not summary.oldest_seen_at or oldest < summary.oldest_seen_at:
             summary.oldest_seen_at = oldest
@@ -1849,7 +1865,9 @@ class CrawlCycle:
         }
         if (self.config.recent_first and self.mode == CYCLE_MODE_BACKFILL and self.client
                 and status in {"partial", "completed"} and self.coverage):
-            result["recent_coverage"] = recent_coverage_sample(self.coverage, self.coverage_absences)
+            result["recent_coverage"] = recent_coverage_sample(
+                self.coverage, self.coverage_absences, self._recent_seen_ids
+            )
         if self.client:
             usage = d1_usage_summary(self.client, self._d1_usage_start)
             if usage is not None:
@@ -1904,7 +1922,7 @@ def interval_reaches_older_coverage(
     )
 
 
-def recent_coverage_sample(intervals, absences):
+def recent_coverage_sample(intervals, absences, observed_ids=None):
     """Count unresolved ID spans below the observed head, never missing posts.
 
     Clip to the scanned frontier on both sides. Confirmed absences can fill
@@ -1915,7 +1933,7 @@ def recent_coverage_sample(intervals, absences):
     high = max(row.newest_post_id for row in intervals)
     low = max(high - RECENT_COVERAGE_IDS + 1, min(row.oldest_post_id for row in intervals))
     cursor = low
-    gaps = remaining = 0
+    gaps = remaining = observed = 0
     for row in normalize_effective_coverage(intervals, absences):
         if row.newest_post_id < low:
             continue
@@ -1924,8 +1942,15 @@ def recent_coverage_sample(intervals, absences):
         if row.oldest_post_id > cursor:
             gaps += 1
             remaining += row.oldest_post_id - cursor
+            # Gaps are disjoint and clipped to RECENT_COVERAGE_IDS. Repeated
+            # sightings and observations outside the final window contribute 0.
+            if observed_ids:
+                observed += sum(i in observed_ids for i in range(cursor, row.oldest_post_id))
         cursor = row.newest_post_id + 1
-    return {"id_window": high - low + 1, "open_gaps": gaps, "unchecked_ids": remaining}
+    sample = {"id_window": high - low + 1, "open_gaps": gaps, "unchecked_ids": remaining}
+    if observed_ids is not None:
+        sample["seen_in_gaps"] = observed
+    return sample
 
 
 def select_history_target(

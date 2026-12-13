@@ -140,7 +140,8 @@ def _state(result, lane, timestamp):
             row = phases[key]
             tracked = [p for p in row.get('phases', []) if p.get('run_type') == 'finalize_recent']
             # Clear the prior counts if this attempt stopped before scanning.
-            item.update(intervals=None, unordered=None, id_window=None, open_gaps=None, unchecked_ids=None)
+            item.update(intervals=None, unordered=None, id_window=None, open_gaps=None,
+                        unchecked_ids=None, seen_in_gaps=None)
             coverage = row.get('recent_coverage')
             if (isinstance(coverage, dict) and row.get('status') in ('completed', 'partial')
                     and not row.get('persistence_error')):
@@ -148,6 +149,9 @@ def _state(result, lane, timestamp):
                 if (all(type(n) is int for n in bounds) and 0 <= bounds[0] <= bounds[1] < bounds[2] <= 4096
                         and bool(bounds[0]) == bool(bounds[1])):
                     item.update(open_gaps=bounds[0], unchecked_ids=bounds[1], id_window=bounds[2])
+                    seen = coverage.get('seen_in_gaps')
+                    if type(seen) is int and 0 <= seen <= bounds[1]:
+                        item['seen_in_gaps'] = seen
             if tracked:
                 phase = tracked[0]
                 committed = phase.get('committed_intervals', 0)
