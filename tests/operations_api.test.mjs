@@ -146,6 +146,43 @@ test("old attempts wait for listing while fresh attempts, scheduled retries and 
   assert.equal(sampled.retry_ready + sampled.retry_waiting + sampled.retry_held, 52);
 });
 
+test("DC queue separates waiting times from runnable stages, grouped titles and bad clocks", async t => {
+  const db = database(t);
+  const past = new Date(Date.now() - 3600000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const future = new Date(Date.now() + 7200000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  db.sqlite.exec(`DELETE FROM dc_curation_queue WHERE stage='title';
+    UPDATE dc_pending_titles SET entries='{"21":["${past}",{"title":"PRIVATE"}],"28":["${future}",{}],"29":"PRIVATE"}';
+    INSERT INTO dc_curation_queue VALUES
+      ('dcinside-singularity','19','approved',NULL,'2001-01-01',0),
+      ('dcinside-singularity','20','title','PRIVATE','${past}',0),
+      ('dcinside-singularity','22','body','PRIVATE','${future}',1),
+      ('dcinside-singularity','23','selected','PRIVATE','${past}',1),
+      ('dcinside-singularity','24','approved','PRIVATE','unknown',0);`);
+  const body = await (await get(db)).json();
+  assert.equal(body.dc[0].title, 4);
+  assert.equal(body.dc[0].approved, 1);
+  assert.deepEqual(body.dc[0].queue, {
+    ready: 3, delayed: 2, unknown: 2, sampled: false,
+    oldest_at: new Date(past).toISOString(), next_at: new Date(future).toISOString(),
+  });
+  assert.doesNotMatch(JSON.stringify(body), /PRIVATE|payload|available_at/u);
+});
+
+test("DC queue bounds time samples per source and stage at 501", async t => {
+  const db = database(t);
+  db.sqlite.exec(`INSERT OR IGNORE INTO sources(source_key,site_name,board_name,board_url)
+    VALUES('dcinside-ai-utilize','dc','에활갤','example.test');
+    WITH RECURSIVE counter(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM counter WHERE n<504)
+    INSERT INTO dc_curation_queue SELECT 'dcinside-ai-utilize',n,'selected','PRIVATE','2099-01-01',0 FROM counter;`);
+  const { dc } = await (await get(db)).json();
+  assert.equal(dc[0].queue.sampled, false);
+  assert.equal(dc[1].selected, 501);
+  assert.deepEqual(dc[1].queue, {
+    ready: 0, delayed: 501, unknown: 0, sampled: true,
+    oldest_at: null, next_at: "2099-01-01T00:00:00.000Z",
+  });
+});
+
 test("DC curation only returns plausible numeric counts for the last pipeline", async t => {
   const db = database(t);
   const at = new Date().toISOString();

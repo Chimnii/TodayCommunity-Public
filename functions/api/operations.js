@@ -3,7 +3,7 @@ import { AuthConfigurationError, resolveAuthIdentity } from "./_auth.js";
 const limits = { bytes: 500_000_000, rows_read: 5_000_000, rows_written: 100_000 };
 const iso = value => typeof value === "string" && Number.isFinite(Date.parse(value))
   ? new Date(value).toISOString() : null;
-const stages = ["body", "selected", "approved"];
+const stages = ["title", "body", "selected", "approved"];
 const sources = ["dcinside-singularity", "dcinside-ai-utilize"];
 const queueEligible = `(q.processed_instruction_version IS NULL OR CASE WHEN json_valid(q.descriptor_json)
   THEN json_type(q.descriptor_json,'$.metadata.followup_cursor')='object' ELSE 0 END)`;
@@ -158,6 +158,38 @@ function attempts({ recent_buckets, backfill_buckets, ...row }) {
     retry_truncated: groups.some(group => group.length > 50) };
 }
 
+// Count both storage formats once. An item explicitly postponed by the
+// collector must not make an idle queue appear several hours behind.
+function curationWindow(stage) {
+  const grouped = stage === "title" ? `UNION ALL
+    SELECT CASE WHEN e.type='array' THEN unixepoch(json_extract(e.value,'$[0]')) END
+    FROM dc_pending_titles b CROSS JOIN json_each(b.entries) e WHERE b.source_key=s.source_key` : "";
+  return `(SELECT json_array(count(*), count(due), count(*) FILTER (WHERE due<=unixepoch('now')),
+    min(due) FILTER (WHERE due<=unixepoch('now')), min(due) FILTER (WHERE due>unixepoch('now')))
+    FROM (SELECT unixepoch(q.available_at) AS due FROM dc_curation_queue q INDEXED BY idx_dc_curation_pending
+      WHERE q.source_key=s.source_key AND q.stage='${stage}' AND q.payload IS NOT NULL
+      ${grouped} LIMIT 501)) AS ${stage}`;
+}
+
+function curationQueue(row) {
+  const out = { source_key: row.source_key, covered_at: row.covered_at };
+  const queue = { ready: 0, delayed: 0, unknown: 0, oldest_at: null, next_at: null, sampled: false };
+  let oldest = Infinity, next = Infinity;
+  for (const key of stages) {
+    const [count, dated, ready, first, future] = JSON.parse(row[key]);
+    out[key] = count;
+    queue.sampled ||= count > 500;
+    queue.ready += ready;
+    queue.delayed += dated - ready;
+    queue.unknown += count - dated;
+    if (Number.isSafeInteger(first)) oldest = Math.min(oldest, first);
+    if (Number.isSafeInteger(future)) next = Math.min(next, future);
+  }
+  if (Number.isFinite(oldest)) queue.oldest_at = new Date(oldest * 1000).toISOString();
+  if (Number.isFinite(next)) queue.next_at = new Date(next * 1000).toISOString();
+  return { ...out, queue };
+}
+
 // Only the active window is sampled here. 51 and 501 mean "more than 50/500".
 // No COUNT over the history of posts, evaluations, manifests or queue items.
 const queries = [
@@ -169,15 +201,7 @@ const queries = [
   `SELECT s.source_key,
     (SELECT newest_created_at FROM coverage_intervals c WHERE c.source_key=s.source_key
       ORDER BY newest_post_id DESC LIMIT 1) AS covered_at,
-    (SELECT count(*) FROM (
-       SELECT 1 FROM dc_curation_queue q INDEXED BY idx_dc_curation_pending
-        WHERE q.source_key=s.source_key AND q.stage='title' AND q.payload IS NOT NULL
-       UNION ALL
-       SELECT 1 FROM dc_pending_titles b CROSS JOIN json_each(b.entries) e
-        WHERE b.source_key=s.source_key LIMIT 501
-    )) AS title,
-    ${stages.map(stage => `(SELECT count(*) FROM (SELECT 1 FROM dc_curation_queue q INDEXED BY idx_dc_curation_pending
-      WHERE q.source_key=s.source_key AND q.stage='${stage}' AND q.payload IS NOT NULL LIMIT 501)) AS ${stage}`).join(",")}
+    ${stages.map(curationWindow).join(",")}
     FROM sources s WHERE s.source_key IN ('${sources.join("','")}') ORDER BY s.source_key DESC`,
   `SELECT s.source_key,s.board_name AS name,c.last_success_at,c.last_attempt_at,c.last_status,
     CASE WHEN json_valid(d.scope_json) THEN json_extract(d.scope_json,'$.blocked_until') END AS retry_at,
@@ -237,7 +261,7 @@ export async function onRequest(context) {
     return reply({ as_of: new Date(now).toISOString(), utc_day: utcDay, limits,
       size_bytes: size > 0 ? size : null, trend, usage, account: account.filter(r =>
         r.utc_day <= utcDay && Date.parse(r.utc_day) >= Date.parse(utcDay) - 7 * 86400000),
-      rank: rank || null, lanes: parsed.map(clocks), dc, registration, history, usage_days,
+      rank: rank || null, lanes: parsed.map(clocks), dc: dc.map(curationQueue), registration, history, usage_days,
       ai: ai.map(attempts),
     }, 200, identity.cookies_to_clear);
   } catch (error) {

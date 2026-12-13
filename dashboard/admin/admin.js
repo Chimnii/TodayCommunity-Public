@@ -294,6 +294,28 @@ function opsTable(labels, data) {
   return table;
 }
 
+function curationTimes(report) {
+  const rows = report.dc.filter(row => row.queue);
+  if (!rows.length) return null;
+  const detail = opsElement("details", "", "ops-curation");
+  const sampled = rows.some(row => row.queue.sampled);
+  const total = key => number(rows.reduce((sum, row) => sum + row.queue[key], 0));
+  const waits = rows.map(({ source_key, queue }) => {
+    const minutes = Math.max(0, Math.floor((Date.parse(report.as_of) - Date.parse(queue.oldest_at)) / 60000));
+    const age = !Number.isFinite(minutes) ? "—" : minutes < 1 ? "1분 미만" : minutes < 60
+      ? `${minutes}분` : `${number(Math.floor(minutes / 60))}시간 ${minutes % 60}분`;
+    return [sourceNames[source_key] || source_key, number(queue.ready), age, number(queue.delayed),
+      queue.next_at ? formatDate(queue.next_at) : "—"];
+  });
+  detail.append(opsElement("summary", `선별 대기${sampled ? " 표본" : ""} · 시간 조건 충족 ${total("ready")}건 · 시각 대기 ${total("delayed")}건`),
+    opsTable(["출처", "시간 조건 충족", "최장 대기", "시각 대기", "다음 대기 해제"], waits),
+    opsElement("p", "최장 대기는 현재 단계의 처리 가능 시각부터 잽니다. 실제 처리는 수집 주기와 출처별 접근 제한에 따라 더 걸릴 수 있어요."));
+  if (sampled) detail.append(opsElement("p", "갤러리별로 각 단계에서 최대 501건만 확인했습니다. 건수와 시각은 이 표본 기준입니다."));
+  if (rows.some(row => row.queue.unknown)) detail.append(opsElement("p",
+    `처리 가능 시각을 확인할 수 없는 ${total("unknown")}건은 시간별 집계에서 제외했습니다.`, "ops-warning"));
+  return detail;
+}
+
 function usageHistory(days, limits) {
   const detail = opsElement("details");
   detail.append(opsElement("summary", "최근 8일 수집 사용량 · 일별·작업별"),
@@ -374,6 +396,8 @@ function renderOperations(report) {
   });
   root.append(opsTable(["출처", "최근 확인 글 시각", "경과", "직전 검사", "제목", "본문 / 선정 / 발행"], dc),
     opsElement("p", "시각은 최종 검사로 확인한 가장 최근 글 기준입니다. 순서가 불분명한 페이지는 확인을 보류하므로 그 이전에도 미확인 구간이 남을 수 있습니다."));
+  const waits = curationTimes(report);
+  if (waits) root.append(waits);
   const curation = jobs.get("curation")?.events?.find(event => event.source === "pipeline");
   if (curation?.intake) {
     const c = curation.intake;
