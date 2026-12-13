@@ -43,24 +43,63 @@ _STAGE_TITLES = """
 """
 
 
+def _prior_observations(client, source, ids):
+    """Read dense DC pages by the existing (source, external ID) index.
+
+    IDs are stored as text. Equal-width positive decimal strings have the
+    same lexical and numeric order. Cap the range in case longer IDs,
+    unexpected text, or historical data also fall inside those boundaries.
+    """
+    low, high = min(ids), max(ids)
+    receipts = {}
+    if (len(ids) >= 8 and len(low) <= 19 and not low.startswith("0")
+            and all(len(key) == len(low) and key.isascii() and key.isdecimal() for key in ids)
+            and int(high) < 2**63 and int(high) - int(low) < 3 * len(ids)):
+        rows = client.query("""
+            SELECT external_post_id, NULL AS block_id, NULL AS decisions FROM (
+                SELECT external_post_id FROM posts
+                WHERE source_key=?1 AND external_post_id BETWEEN ?2 AND ?3
+                LIMIT ?4
+            )
+            UNION ALL
+            SELECT NULL,block_id,decisions FROM dc_title_receipts
+            WHERE source_key=?1 AND block_id BETWEEN ?5 AND ?6
+        """, [source, low, high, len(ids) + 1, int(low) // 256, int(high) // 256])
+        published = set()
+        for row in rows:
+            if row["block_id"] is None:
+                published.add(row["external_post_id"])
+            else:
+                receipts[row["block_id"]] = json.loads(row["decisions"])
+        if len(published) <= len(ids):
+            return published.intersection(ids), receipts
+    # Sparse pages and ambiguous ranges use the original exact lookup.
+    placeholders = ",".join("?" for _ in ids)
+    rows = client.query(
+        f"SELECT external_post_id FROM posts WHERE source_key=? AND external_post_id IN ({placeholders})",
+        [source, *ids],
+    )
+    return {row["external_post_id"] for row in rows}, receipts
+
+
 def stage_observations(client, target, posts, checked_at):
     """Return existing posts; enqueue new posts once and promote newly qualifying titles."""
     existing = []
     for offset in range(0, len(posts), 80):
         chunk = posts[offset:offset + 80]
         ids = [str(post["external_post_id"]) for post in chunk]
-        placeholders = ",".join("?" for _ in ids)
-        rows = client.query(
-            f"SELECT external_post_id FROM posts WHERE source_key=? AND external_post_id IN ({placeholders})",
-            [target.key, *ids],
-        )
-        published = {row["external_post_id"] for row in rows}
+        published, receipts = _prior_observations(client, target.key, ids)
         incoming, titles = [], {}
         for post in chunk:
             if str(post["external_post_id"]) in published:
                 existing.append(post)
             elif _groupable(post):
-                titles.setdefault(str(post["external_post_id"]), post)
+                key = str(post["external_post_id"])
+                # Receipts only suppress repeat title review. A later promotion
+                # to mandatory body review must bypass them, even in one batch.
+                block, slot = divmod(int(key), 256)
+                if str(slot) not in receipts.get(block, {}):
+                    titles.setdefault(key, post)
             else:
                 incoming.append(post)
         statements = []

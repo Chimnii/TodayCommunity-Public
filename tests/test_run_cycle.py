@@ -250,6 +250,51 @@ def post(post_id: int, created_at: str, upvotes: int = 5) -> DcinsidePost:
 
 
 class CrawlCycleTests(unittest.TestCase):
+    def test_dense_dc_pages_skip_receipts_but_keep_updates_and_promotions(self):
+        from crawler.dc_curation import pending_titles, stage_observations
+        client = RecordingSqliteClient()
+        target = get_target("dcinside-singularity")
+        stamp = "2026-12-12T03:00:00Z"
+        settings = config()
+        CrawlCycle(target=target, config=settings, runtime=runtime(settings),
+                   client=client, fetcher=MappingFetcher({}), cycle_started_at=FIXED_NOW)
+        upsert_posts(client, target, [post(254, stamp).__dict__, post(256, stamp).__dict__], stamp)
+        client.query("INSERT INTO dc_title_receipts VALUES(?,0,?)", [target.key, '{"254":1,"255":2}'])
+        client.query("INSERT INTO dc_title_receipts VALUES(?,1,?)", [target.key, '{"1":3,"2":4}'])
+        client.query("INSERT INTO dc_title_receipts VALUES('other',1,?)", ['{"3":5}'])
+        posts = [post(n, stamp, 8 if n == 258 else 0).__dict__ for n in range(261, 251, -1)]
+        client.sql_queries.clear()
+        visible = stage_observations(client, target, posts, stamp)
+        self.assertEqual([x["external_post_id"] for x in visible], ["256", "254"])
+        self.assertIn("BETWEEN", client.sql_queries[0])
+        self.assertEqual(client.query("SELECT external_post_id FROM dc_curation_queue WHERE stage='body'"),
+                         [{"external_post_id": "258"}])
+        self.assertEqual([x["external_post_id"] for x in pending_titles(client, target.key, stamp, 10)],
+                         ["252", "253", "259", "260", "261"])
+
+    def test_dense_lookup_caps_lexical_collisions_and_uses_exact_fallback(self):
+        from crawler.dc_curation import _prior_observations
+        client = RecordingSqliteClient()
+        client.query("CREATE TABLE dc_test_ids(source_key TEXT,external_post_id TEXT, UNIQUE(source_key,external_post_id))")
+        client.query("CREATE TEMP VIEW posts AS SELECT * FROM dc_test_ids")
+        for n in [*range(1000, 1020), 100, 107]:
+            client.query("INSERT INTO dc_test_ids VALUES('one',?)", [str(n)])
+        client.query("INSERT INTO dc_test_ids VALUES('other','103')")
+        dense = list(map(str, range(100, 108)))
+        client.sql_queries.clear()
+        self.assertEqual(_prior_observations(client, "one", dense)[0], {"100", "107"})
+        self.assertEqual(len(client.sql_queries), 2)
+        self.assertIn("LIMIT", client.sql_queries[0])
+        self.assertIn(" IN ", client.sql_queries[1])
+        for addition in ["099", "99", "1000", "n/a", "888", "٠١٢"]:
+            with self.subTest(addition=addition):
+                client.sql_queries.clear()
+                actual, _ = _prior_observations(client, "one", dense + [addition])
+                expected = {"100", "107", "1000"} if addition == "1000" else {"100", "107"}
+                self.assertEqual(actual, expected)
+                self.assertEqual(len(client.sql_queries), 1)
+                self.assertIn(" IN ", client.sql_queries[0])
+
     def test_repeated_title_blocks_keep_their_first_observation(self):
         from crawler.dc_curation import pending_titles, stage_observations
         client = SqliteClient()
