@@ -573,7 +573,7 @@ def upsert_posts(
         # Structural changes and restoration keep the full conflict path.
         # Metric-only changes must not name identity, time-sort, or status
         # columns in SET: D1 charges for the associated index maintenance.
-        metric_statements = _metric_update_statements(
+        updates = _observed_update_statements(
             target.archive_key, chunk, canonical_keys, checked_at
         )
         _execute_statements(
@@ -581,14 +581,13 @@ def upsert_posts(
             [
                 *stats_statements,
                 (upsert_sql, params),
-                *metric_statements,
-                _content_update_statement(target.archive_key, chunk, canonical_keys, checked_at),
+                *updates,
                 (heartbeat_sql, heartbeat_params),
             ],
             labels=(
                 *("stats" for _ in stats_statements),
                 "post.upsert",
-                *("post.metrics" for _ in metric_statements),
+                "post.metrics", "post.metrics", "post.metrics",
                 "post.content",
                 "post.heartbeat",
             ),
@@ -634,10 +633,13 @@ def _observation_stats_statements(target, posts, canonical_keys, checked_at):
             AND (latest_seen_at < ? OR updated_at IS NOT ?
                  OR EXISTS (SELECT 1 FROM additions))
         """, [*params, checked_at, checked_at, target.archive_key, checked_at, checked_at]),
+        # The preceding statement must change the archive row for any
+        # addition, even within one timestamp. Skip the second additions
+        # scan when that statement proved there were none in this chunk.
         (changes + """
           INSERT INTO archive_subject_stats (archive_key, subject, active_post_count, updated_at)
           SELECT ?, subject, count(*), ? FROM additions
-          WHERE subject <> '' GROUP BY subject
+          WHERE changes() > 0 AND subject <> '' GROUP BY subject
           ON CONFLICT(archive_key, subject) DO UPDATE SET
             active_post_count = archive_subject_stats.active_post_count + excluded.active_post_count,
             updated_at = excluded.updated_at
@@ -656,65 +658,43 @@ def _observation_stats_statements(target, posts, canonical_keys, checked_at):
     ]
 
 
-def _metric_update_statements(archive_key, posts, canonical_keys, checked_at):
-    latest_posts = dict(zip(canonical_keys, posts))
-    content_columns = _CONTENT_FIELDS
-    incoming_columns = ("key", "upvotes", "comments", *content_columns)
-    values = ", ".join("(" + ", ".join("?" for _ in incoming_columns) + ")"
-                       for _ in latest_posts)
-    incoming_params = [
-        value
-        for key, post in latest_posts.items()
-        for value in (key, post["upvotes"], post["comments"],
-                      *(post[column] for column in content_columns))
+def _observed_update_statements(archive_key, posts, canonical_keys, checked_at):
+    # Reuse one bound value for each field in the predicate and SET clause.
+    # A chunk holds at most six keys. Probing their unique index directly
+    # avoids materializing four copies of the same observations for UPDATE FROM.
+    items = dict(zip(canonical_keys, posts))
+    columns = ("upvotes", "comments", *_CONTENT_FIELDS)
+    params = [archive_key, checked_at]
+    cases = {column: [] for column in columns}
+    keys = []
+    for key, post in items.items():
+        params.append(key)
+        ref = f"?{len(params)}"
+        keys.append(ref)
+        for name in columns:
+            params.append(post[name])
+            cases[name].append(f"WHEN {ref} THEN ?{len(params)}")
+    incoming = {name: f"CASE canonical_post_key {' '.join(parts)} END"
+                for name, parts in cases.items()}
+
+    def update(names, predicate):
+        assignments = ", ".join(f"{name} = {incoming[name]}" for name in names)
+        return (f"""UPDATE posts SET {assignments}, fetched_at = ?2, last_seen_at = ?2
+                    WHERE archive_key = ?1 AND canonical_post_key IN ({', '.join(keys)})
+                      AND ({predicate})""", params)
+
+    # The joint pass runs first. Each later pass sees the current values,
+    # so a row is written at most once and unchanged indexes stay untouched.
+    # A pure timestamp change still uses the separate heartbeat statement.
+    votes = f"upvotes IS NOT {incoming['upvotes']}"
+    replies = f"comments IS NOT {incoming['comments']}"
+    changed = " OR ".join(f"{name} IS NOT {incoming[name]}" for name in _CONTENT_FIELDS)
+    return [
+        update(columns, f"{votes} AND {replies}"),
+        update(("upvotes", *_CONTENT_FIELDS), votes),
+        update(("comments", *_CONTENT_FIELDS), replies),
+        update(_CONTENT_FIELDS, changed),
     ]
-    statements = []
-    # Content fields are not indexed. Co-write them on metric changes so the
-    # content-only fallback does not rewrite the same observed post again.
-    # Both first; after it runs, the two single-column paths cannot rewrite
-    # those rows. All predicates are evaluated inside the same atomic batch.
-    for columns, predicate in (
-        (("upvotes", "comments"), "posts.upvotes IS NOT incoming.upvotes AND posts.comments IS NOT incoming.comments"),
-        (("upvotes",), "posts.upvotes IS NOT incoming.upvotes AND posts.comments IS incoming.comments"),
-        (("comments",), "posts.comments IS NOT incoming.comments AND posts.upvotes IS incoming.upvotes"),
-    ):
-        assignments = ", ".join(
-            f"{column} = incoming.{column}"
-            for column in (*columns, *content_columns)
-        )
-        statements.append((
-            f"""
-            WITH incoming({", ".join(incoming_columns)}) AS (VALUES {values})
-            UPDATE posts
-            SET {assignments}, fetched_at = ?, last_seen_at = ?
-            FROM incoming
-            WHERE posts.archive_key = ?
-              AND posts.canonical_post_key = incoming.key
-              AND ({predicate})
-            """,
-            [*incoming_params, checked_at, checked_at, archive_key],
-        ))
-    return statements
-
-
-def _content_update_statement(archive_key, posts, canonical_keys, checked_at):
-    # Preserve the latest source evidence without rewriting time/metric indexes.
-    # Subject and first-source ownership remain insert-only.
-    columns = _CONTENT_FIELDS
-    latest_posts = dict(zip(canonical_keys, posts))
-    values = ", ".join("(" + ", ".join("?" for _ in range(len(columns) + 1)) + ")"
-                       for _ in latest_posts)
-    params = [value for key, post in latest_posts.items()
-              for value in (key, *(post[column] for column in columns))]
-    assignments = ", ".join(f"{column} = incoming.{column}" for column in columns)
-    changed = " OR ".join(f"posts.{column} IS NOT incoming.{column}" for column in columns)
-    return (f"""
-        WITH incoming(key, {', '.join(columns)}) AS (VALUES {values})
-        UPDATE posts SET {assignments}, fetched_at = ?, last_seen_at = ?
-        FROM incoming
-        WHERE posts.archive_key = ? AND posts.canonical_post_key = incoming.key
-          AND ({changed})
-        """, [*params, checked_at, checked_at, archive_key])
 
 
 def post_upsert_query_count(post_count: int) -> int:

@@ -902,6 +902,50 @@ class BatchedPostUpsertTests(unittest.TestCase):
         self.assertEqual(stats()["active_post_count"], 13)
         self.assertEqual(stats()["stats_version"], after["stats_version"] + 1)
 
+    def test_mixed_observation_keeps_fields_with_their_keys_and_counts_late_additions(self) -> None:
+        client = SqliteClient()
+        target = get_target("dcinside-singularity")
+        first = "2026-07-16T00:00:00Z"
+        later = "2026-07-16T00:15:00Z"
+        upsert_source(client, target, first)
+        original = [sample_post(i) for i in range(1, 13)]
+        upsert_posts(client, target, original, first)
+        client.connection.executescript("""
+            CREATE TABLE observed(id INTEGER);
+            CREATE TRIGGER audit_touch AFTER UPDATE ON posts
+            BEGIN INSERT INTO observed VALUES (NEW.id); END;
+        """)
+        # Different positions, score changes and quotes exercise shared
+        # parameter numbers in all four updates, including the final key.
+        updated = []
+        for n, row in enumerate(reversed(original)):
+            updated.append({
+                **row,
+                "upvotes": n + 21 if n % 4 in (0, 1) else row["upvotes"],
+                "comments": n + 33 if n % 4 in (0, 2) else row["comments"],
+                "title": f"제목 {n} ' ?20" if n % 3 else row["title"],
+                "created_at_raw": f"관측 {n}" if n % 2 else row["created_at_raw"],
+                "subject": "변경하지 않음",
+            })
+        upsert_posts(client, target, updated, later)
+        upsert_posts(client, target, updated, later)
+        self.assertEqual(client.query("SELECT count(*) AS n, count(DISTINCT id) AS ids FROM observed"),
+                         [{"n": 12, "ids": 12}])
+        for post in updated:
+            row = client.query("SELECT * FROM posts WHERE external_post_id=?", [post["external_post_id"]])[0]
+            for field in ("upvotes", "comments", "title", "created_at_raw", "qualifies_by", "post_url"):
+                self.assertEqual(row[field], post[field])
+            self.assertEqual((row["subject"], row["first_seen_at"], row["last_seen_at"]),
+                             (original[0]["subject"], first, later))
+        # The same archive timestamp must not suppress a newly found subject.
+        extra = {**sample_post(13), "subject": "새 말머리"}
+        upsert_posts(client, target, [*updated, extra], later)
+        self.assertEqual(client.query(
+            "SELECT subject, active_post_count FROM archive_subject_stats WHERE archive_key=? ORDER BY active_post_count",
+            [target.archive_key]),
+            [{"subject": "새 말머리", "active_post_count": 1},
+             {"subject": original[0]["subject"], "active_post_count": 12}])
+
     def test_unchanged_rescan_updates_only_observation_times(self) -> None:
         client = SqliteClient()
         target = get_target("dcinside-singularity")
