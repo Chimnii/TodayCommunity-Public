@@ -183,6 +183,27 @@ test("DC queue bounds time samples per source and stage at 501", async t => {
   });
 });
 
+test("game article metrics expose only bounded, source-specific counts and a separate listing timestamp", async t => {
+  const db = database(t);
+  const now = new Date().toISOString();
+  const sample = { direct: 2, no_evidence: 1, failed: 2, decisions: 3, included: 1, listing: "success" };
+  async function readSite(extra, name = "thisisgame") {
+    const state = { [name]: { at: now, status: "partial", listing_success_at: now,
+      intake: { ...sample, url: "PRIVATE", ...extra } } };
+    db.sqlite.prepare("INSERT OR REPLACE INTO operations_lanes VALUES('game',?,?)")
+      .run(now, JSON.stringify(state));
+    const body = await (await get(db)).json();
+    assert.doesNotMatch(JSON.stringify(body), /PRIVATE/u);
+    return body.lanes.find(r => r.lane === "game").events[0].intake;
+  }
+  assert.deepEqual(await readSite({}), { ...sample, listing_success_at: now });
+  assert.equal(await readSite({}, "topics"), undefined);
+  for (const invalid of [{ direct: 16 }, { listing: "PRIVATE" }, { failed: true }, { included: 4 },
+    { no_evidence: -1 }, { decisions: 41 }, { failed: 97 }]) {
+    assert.equal(await readSite(invalid), undefined);
+  }
+});
+
 test("DC curation only returns plausible numeric counts for the last pipeline", async t => {
   const db = database(t);
   const at = new Date().toISOString();

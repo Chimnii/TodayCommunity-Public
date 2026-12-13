@@ -104,6 +104,18 @@ def _game_intake(result):
     return None
 
 
+def _article_intake(row, listing):
+    if not isinstance(row, dict) or listing not in ('success', 'partial'):
+        return None
+    keys = ('direct', 'no_evidence', 'failed', 'decisions', 'included')
+    if any(type(row.get(k)) is not int or not 0 <= row[k] <= 96 for k in keys):
+        return None
+    if (row['direct'] + row['no_evidence'] > 16
+            or not row['included'] <= row['decisions'] <= 40):
+        return None
+    return {'listing': listing, **{k: row[k] for k in keys}}
+
+
 def _curation_intake(result):
     # Title selection and the later body decision are separate. Recovery
     # can publish an earlier approval before the first new body request.
@@ -138,10 +150,20 @@ def _state(result, lane, timestamp):
             health['pipeline'] = 'partial'
     else:
         health = result_health(result, group)
+    article_counts = {}
     if lane == 'game':
         for name in result.get('incomplete_sites', []):
             if name in _SOURCES['game'] and health.get('source:' + name) == 'success':
                 health['source:' + name] = 'partial'
+        sites = result.get('article_access')
+        if isinstance(sites, dict):
+            for name in _SOURCES['game']:
+                key = 'source:' + name
+                counts = _article_intake(sites.get(name), health.get(key))
+                if counts:
+                    article_counts[name] = counts
+                    if counts['no_evidence'] or counts['failed']:
+                        health[key] = 'partial'
     if result.get('status') == 'failed':
         health['pipeline'] = 'failure'
     elif result.get('status') == 'partial' or any(v in ('critical', 'failure', 'partial') for v in health.values()):
@@ -170,6 +192,10 @@ def _state(result, lane, timestamp):
                 value = item['status'] = 'partial'
         if lane == 'game' and key == 'pipeline':
             item['intake'] = _game_intake(result)
+        elif lane == 'game':
+            item['intake'] = article_counts.get(key)
+            if key in article_counts and article_counts[key]['listing'] == 'success':
+                item['listing_success_at'] = timestamp
         if lane == 'curation' and key == 'pipeline':
             item['intake'] = curation
         if key in phases:

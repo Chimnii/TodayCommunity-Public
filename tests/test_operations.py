@@ -105,6 +105,28 @@ class OperationsTest(unittest.TestCase):
         self.add(5)
         self.assertEqual(self.state('game')['inven']['status'], 'success')
 
+    def test_news_detail_failures_keep_list_success_separate_and_remove_stale_counts(self):
+        self.add()
+        counts = dict(direct=1, no_evidence=2, failed=1, decisions=3, included=2, url="private")
+        access = {"inven": counts, "thisisgame": dict(counts, no_evidence=0, failed=0),
+                  "gameinsight": dict(counts, failed=True), "extra": counts}
+        self.add(1, "game", {"status": "completed", "observed_sites": list(access),
+                             "incomplete_sites": ["thisisgame"], "article_access": access})
+        state = self.state("game")
+        self.assertEqual(state["pipeline"]["status"], "partial")
+        self.assertEqual(state["inven"]["status"], "partial")
+        self.assertEqual(state["inven"]["intake"]["listing"], "success")
+        self.assertEqual(state["inven"]["success_at"], "2026-12-12T23:50:00Z")
+        self.assertEqual(state["inven"]["listing_success_at"], "2026-12-12T23:51:00Z")
+        self.assertEqual(state["thisisgame"]["intake"]["listing"], "partial")
+        self.assertNotIn("listing_success_at", state["thisisgame"])
+        self.assertNotIn("intake", state["gameinsight"])
+        self.assertNotIn("private", str(state))
+        self.assertNotIn("extra", state)
+        self.add(2, "game", {"status": "completed", "missing_sites": ["inven"], "article_access": access})
+        self.assertNotIn("intake", self.state("game")["inven"])
+        self.assertEqual(self.state("game")["inven"]["status"], "failure")
+
     def test_separate_clients_in_job_add_once_to_both_hour_and_day(self):
         # Based on a quiet FM run followed by a tail repack.
         schema = dict(rows_read=174, rows_written=0, labels={'unused': 'private metadata'})

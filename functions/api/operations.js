@@ -71,6 +71,14 @@ function intakeSummary(lane, source, event) {
         value.image_only_no_budget > value.image_no_budget || value.review_incomplete_images > value.review) return null;
     return Object.fromEntries(keys.map(key => [key, value[key]]));
   }
+  if (lane === "game" && ["inven", "thisisgame", "gameinsight", "gamemeca"].includes(source)) {
+    const keys = ["direct", "no_evidence", "failed", "decisions", "included"];
+    if (!["success", "partial"].includes(value.listing) ||
+        keys.some(key => !Number.isSafeInteger(value[key]) || value[key] < 0 || value[key] > 96) ||
+        value.direct + value.no_evidence > 16 || value.included > value.decisions || value.decisions > 40) return null;
+    return { ...Object.fromEntries(keys.map(key => [key, value[key]])),
+      listing: value.listing, listing_success_at: iso(event.listing_success_at) };
+  }
   const game = lane === "game" && source === "pipeline";
   if (!game && (lane !== "ai" || ["pipeline", "history"].includes(source) ||
       !["success", "failure", "partial", "deferred"].includes(value.listing))) return null;

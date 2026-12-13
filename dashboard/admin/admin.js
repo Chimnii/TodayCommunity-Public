@@ -432,6 +432,7 @@ function renderOperations(report) {
   const ai = new Map(report.ai.map(item => [item.source_key.replace(/^ai-practice-/, ""), item]));
   const data = [];
   const intakeRows = [];
+  const gameRows = [];
   const problems = [];
   if (report.history?.length) {
     const latest = Math.max(...report.history.map(row => Number(row.secondary_bytes)));
@@ -462,6 +463,11 @@ function renderOperations(report) {
     for (const [key, event] of events) {
       const source = lane === "ai" ? ai.get(key) : null;
       const counts = event.intake;
+      if (lane === "game" && key !== "pipeline" && counts?.listing) {
+        gameRows.push([sourceNames[key] || key, healthNames[counts.listing], formatDate(counts.listing_success_at),
+          [counts.direct, counts.no_evidence, counts.failed].map(number).join(" / "),
+          [counts.decisions, counts.included].map(number).join(" / ")]);
+      }
       if (source && counts) {
         intakeRows.push([source.name || key, `${healthNames[counts.listing]} · ${number(counts.listed)}건`,
           formatDate(counts.listing_success_at),
@@ -491,13 +497,17 @@ function renderOperations(report) {
     opsElement("p", problems.length ? problems.join(" · ") : jobs.size < Object.keys(laneNames).length
       ? "아직 실행 기록이 없는 경로가 있습니다." : "최근 기록에서 실패가 발견되지 않았습니다.", problems.length ? "ops-warning" : ""), status);
   const game = jobs.get("game")?.events?.find(event => event.source === "pipeline");
-  if (game?.intake || intakeRows.length) {
+  if (game?.intake || gameRows.length || intakeRows.length) {
     const intake = opsElement("details");
     intake.append(opsElement("summary", "게임소식·AI 실전 선정 결과"));
     if (game?.intake) {
       const g = game.intake;
       const held = g.unverified_links ? ` 최신 목록과 발행일을 확인할 수 없는 관련 링크 ${number(g.unverified_links)}건은 보류했어요.` : "";
       intake.append(opsElement("p", `게임소식 · ${formatDate(game.at)} · 판정 ${number(g.decisions)}건 중 선정 ${number(g.included)}건, 검토 ${number(g.review)}건, 중복 제외 ${number(g.duplicates)}건. 판정 전에 기존 처리 ${number(g.evaluated_before)}건, 같은 기사의 다른 주소 ${number(g.variants)}건을 건너뛰었어요.${held}`));
+    }
+    if (gameRows.length) {
+      intake.append(opsTable(["게임 매체", "목록", "목록 성공", "상세 근거 있음 / 없음 / 열기 실패", "판정 / 선정"], gameRows),
+        opsElement("p", "상세 근거는 기사 화면에서 직접 확인한 내용입니다. 목록만으로도 판정할 수 있어요. 본문 근거가 없거나 상세 링크를 열지 못하면 해당 매체를 일부 처리로 표시합니다."));
     }
     if (intakeRows.length) {
       intake.append(opsTable(["AI 출처", "목록", "목록 성공", "본문 완료 / 미완료 / 보류", "판정 / 선정", "최근 시도"], intakeRows),
