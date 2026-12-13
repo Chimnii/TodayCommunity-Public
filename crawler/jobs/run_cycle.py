@@ -157,6 +157,7 @@ class PhaseSummary:
     unordered_pages: List[int] = field(default_factory=list)
     # Counts of responses (including retries) in the job output only.
     unverified_responses: Dict[str, int] = field(default_factory=dict)
+    gap_probe_routes: Dict[str, int] = field(default_factory=dict)
 
     def metadata(self) -> str:
         return json.dumps(
@@ -650,8 +651,12 @@ class CrawlCycle:
                 break
             if low > high:
                 continue
-            page = self._interior_probe_page((low + high) // 2)
-            if not page or page in visited:
+            page = self._interior_probe_page((low + high) // 2, summary.gap_probe_routes)
+            if not page:
+                continue
+            if page in visited:
+                counts = summary.gap_probe_routes
+                counts["already_visited"] = counts.get("already_visited", 0) + 1
                 continue
             visited.add(page)
             probes.append((page, low, high))
@@ -694,30 +699,52 @@ class CrawlCycle:
                 summary.matched_posts += count_qualifying(eligible, self.target)
         return summary
 
-    def _interior_probe_page(self, target_id: int) -> int:
+    def _interior_probe_page(self, target_id: int, routes: Optional[Dict[str, int]] = None) -> int:
         """Estimate a request position only for an already bounded ID gap."""
+        def route(reason, position=0):
+            if routes is not None:
+                routes[reason] = routes.get(reason, 0) + 1
+            return position
+
         page = self._recent_gap_hint(target_id, 0)
         if page:
-            return page
+            return route("bracket", page)
         # Older gaps can fall just beyond the last page fetched today. Use
         # the median movement of recent ordered pages only when consistent.
         tail = sorted(self._recent_id_ranges.items())[-8:]
-        if len(tail) < 4 or not self.observed_head_last_page:
-            return 0
+        if not self.observed_head_last_page:
+            return route("no_verified_last_page")
+        if len(tail) < 4:
+            return route("too_few_ordered_pages")
         last, (low, high) = tail[-1]
         if target_id >= low:
-            return 0
+            return route("no_bracket")
+        # New posts during the scan can repeat a few IDs at adjacent page
+        # edges. Keep the last page as the anchor, then take only disjoint
+        # observations. Reject reversals, substantial overlap and short tails.
+        for (_, (amin, amax)), (_, (bmin, bmax)) in zip(tail, tail[1:]):
+            overlap = max(0, bmax - amin + 1)
+            shorter = min(amax - amin + 1, bmax - bmin + 1)
+            if amin <= bmin or amax <= bmax or 10 * overlap > shorter:
+                return route("conflicting_bounds")
+        anchors = [tail[-1]]
+        for sample in reversed(tail[:-1]):
+            if sample[1][0] > anchors[-1][1][1]:
+                anchors.append(sample)
+        if len(anchors) < 4:
+            return route("too_few_disjoint_pages")
+        anchors.reverse()
         steps = []
-        for (a, (amin, amax)), (b, (bmin, bmax)) in zip(tail, tail[1:]):
-            if amin <= bmax:
-                return 0
+        for (a, (amin, amax)), (b, (bmin, bmax)) in zip(anchors, anchors[1:]):
             steps.append(((amax + amin) - (bmax + bmin)) / (2 * (b - a)))
         steps.sort()
         if steps[0] <= 0 or steps[-1] > 2 * steps[0]:
-            return 0
+            return route("unstable_steps")
         distance = ((low + high) / 2 - target_id) / steps[len(steps) // 2]
         page = last + max(1, round(distance))
-        return page if page <= self.observed_head_last_page else 0
+        if page > self.observed_head_last_page:
+            return route("past_last_page")
+        return route("spaced_tail" if len(anchors) < len(tail) else "ordered_tail", page)
 
     def _continue_history_after_unordered_page(
         self,

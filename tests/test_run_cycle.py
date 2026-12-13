@@ -516,6 +516,48 @@ class CrawlCycleTests(unittest.TestCase):
         self.assertEqual(cycle._interior_probe_page(10), 0)
         self.assertEqual(fetch.requested_pages, [])
 
+    def test_small_page_shifts_require_four_disjoint_anchors_and_an_actual_gap_hit(self):
+        old = "2026-07-15 20:56:00"
+        key = "dcinside-singularity"
+        for actual, commits in ((190, 1), (209, 0), (101, 0)):
+            with self.subTest(actual=actual):
+                cycle, fetch = self._make_unordered_gap_scan({
+                    3: page_html(row(381, old), row(172, old), row(380, old)),
+                    13: page_html(row(actual, old), row(actual - 1, old)),
+                })
+                cycle.observed_head_last_page = 50
+                cycle._recent_id_ranges = {2: (381, 400),
+                    **{4 + i: (341 - 19 * i, 360 - 19 * i) for i in range(7)}}
+                cycle.coverage = [CoverageInterval(key, a, b) for a, b in
+                                  [(381, 420), (191, 360), (100, 170)]]
+                before = list(cycle.coverage)
+                result = cycle._run_historical_backfill()
+                self.assertEqual(fetch.requested_pages, [3, 13])
+                self.assertEqual(result.gap_probe_routes["spaced_tail"], 1)
+                self.assertNotIn("gap_probe_routes", json.loads(result.metadata()))
+                self.assertEqual((result.status, result.target_complete), ("partial", False))
+                self.assertEqual((result.committed_intervals, result.confirmed_absences, result.deleted_posts),
+                                 (commits, 0, 0))
+                self.assertEqual(select_history_target(cycle.coverage), (380, "gap"))
+                if not commits:
+                    self.assertEqual(cycle.coverage, before)
+
+    def test_gap_route_counters_reject_short_conflicting_and_unbounded_samples(self):
+        cycle, fetch = self._make_unordered_gap_scan()
+        routes = {}
+        cycle._recent_id_ranges = {i: (201 - 19 * i, 220 - 19 * i) for i in range(2, 8)}
+        self.assertEqual(cycle._interior_probe_page(20, routes), 0)
+        cycle.observed_head_last_page = 50
+        self.assertEqual(cycle._interior_probe_page(20, routes), 0)
+        cycle._recent_id_ranges[8] = (60, 79)
+        self.assertEqual(cycle._interior_probe_page(20, routes), 0)
+        cycle._recent_id_ranges[8] = (49, 68)
+        cycle.observed_head_last_page = 9
+        self.assertEqual(cycle._interior_probe_page(20, routes), 0)
+        self.assertEqual(routes, {"no_verified_last_page": 1, "too_few_disjoint_pages": 1,
+                                  "conflicting_bounds": 1, "past_last_page": 1})
+        self.assertEqual(fetch.requested_pages, [])
+
     def test_alternate_repair_limits_distinct_probes_and_preserves_latest_gap(self):
         old = "2026-07-15 20:56:00"
         key = "dcinside-singularity"
