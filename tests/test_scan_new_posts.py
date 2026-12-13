@@ -471,6 +471,108 @@ class SourceBootstrapTests(unittest.TestCase):
         )
 
 
+class SearchPageRefreshTests(unittest.TestCase):
+    first = "2026-07-16T00:00:00Z"
+    later = "2026-07-16T00:15:00Z"
+
+    class Client(SqliteClient):
+        def __init__(self):
+            super().__init__()
+            self.refreshes = []
+
+        def batch_with_labels(self, statements, labels):
+            result = self.batch(statements)
+            if "post.refresh" in labels:
+                self.refreshes.append((list(map(len, result)), statements))
+            return [{"success": True, "results": rows} for rows in result]
+
+    def setUp(self):
+        self.old = SqliteClient()
+        self.new = self.Client()
+        self.board = get_target("fmkorea-best-munich-search")
+        self.second = get_target("fmkorea-best-bayern-search")
+        self.posts = [sample_post(i) for i in range(1, 21)]
+        for client in (self.old, self.new):
+            for target in (self.board, self.second):
+                upsert_source(client, target, self.first)
+            upsert_posts(client, self.board, self.posts, self.first)
+        self.assertEqual(self.new.refreshes[0][0], [0, 0])
+        self.new.refreshes.clear()
+
+    def assert_same(self):
+        for table in ("posts", "archive_stats", "archive_subject_stats", "sqlite_sequence"):
+            sql = "SELECT * FROM " + table + " ORDER BY rowid"
+            self.assertEqual(self.new.query(sql), self.old.query(sql))
+
+    def test_unchanged_scores_keep_latest_urls_titles_and_exact_clocks(self):
+        changed = [{**post, "title": '두 번째 "검색" 결과 🔵', "subject": "바꾸지 않음",
+                    "post_url": post["post_url"] + "?other=1", "created_at_raw": "다른 표기"}
+                   for post in reversed(self.posts)]
+        for client in self.old, self.new:
+            upsert_posts(client, self.second, changed, self.later)
+        self.assert_same()
+        [(counts, statements)] = self.new.refreshes
+        self.assertEqual(counts, [1, 20])
+        for sql, params in statements:
+            plan = self.new.query("EXPLAIN QUERY PLAN " + sql, params)
+            self.assertTrue(any("canonical_post_key=?" in p["detail"] for p in plan))
+        before = self.new.connection.total_changes
+        upsert_posts(self.new, self.second, changed, self.later)
+        self.assertEqual(self.new.connection.total_changes, before)
+        self.assert_same()
+
+    def test_partial_matches_take_the_original_path_without_early_updates(self):
+        for i, change in enumerate((
+            {"upvotes": 8}, {"comments": 11}, {"created_at": "2026-07-15T15:02:00Z"},
+            {"external_post_id": "21"}, {},
+        )):
+            posts = self.posts[:-1] + [{**self.posts[-1], **change}]
+            stamp = f"2026-07-16T01:0{i}:00Z"
+            for client in self.old, self.new:
+                if not change:
+                    mark_posts_deleted(client, self.board, ["2"])
+                upsert_posts(client, self.board, posts, stamp)
+            self.assertEqual(self.new.refreshes[-1][0], [0, 0])
+            self.assert_same()
+
+    def test_callback_and_duplicates_stay_on_existing_chunk_boundaries(self):
+        for seq in (self.posts, self.posts + self.posts[:1]):
+            stored = []
+            for client in self.old, self.new:
+                upsert_posts(client, self.board, seq, self.later,
+                             stored.append if seq is self.posts else None)
+            self.assert_same()
+            if seq is self.posts:
+                self.assertEqual(stored, [6, 6, 6, 2] * 2)
+        self.assertEqual(self.new.refreshes, [])
+
+    def test_failed_update_rolls_back_the_stats_gate(self):
+        self.new.connection.executescript("""
+            CREATE TRIGGER reject_refresh BEFORE UPDATE ON posts WHEN OLD.external_post_id = '19'
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END;
+        """)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "test failure"):
+            upsert_posts(self.new, self.second, self.posts, self.later)
+        self.assert_same()
+
+    def test_bound_parameters_and_strings_that_cannot_round_trip_as_json(self):
+        for n in (23, 24):
+            items = [sample_post(i) for i in range(1, n + 1)]
+            before = len(self.new.refreshes)
+            for client in self.old, self.new:
+                upsert_posts(client, self.second, items, self.later)
+            self.assert_same()
+            self.assertEqual(len(self.new.refreshes), before + int(n == 23))
+            for _, params in self.new.refreshes[0][1]:
+                self.assertLessEqual(len(params), 100)
+        self.new.refreshes.clear()
+        self.posts[0]["title"] = "보존\x00문자"
+        for client in self.old, self.new:
+            upsert_posts(client, self.second, self.posts, "2026-07-16T01:00:00Z")
+        self.assertEqual(self.new.refreshes, [])
+        self.assert_same()
+
+
 class BatchedPostUpsertTests(unittest.TestCase):
     def test_confirmed_deletion_is_reversible_and_idempotent(self) -> None:
         client = SqliteClient()

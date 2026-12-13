@@ -366,6 +366,67 @@ def persist_posts(
     )
 
 
+# The gate uses four parameters per article and seven shared parameters.
+_SEARCH_REFRESH_LIMIT = (MAX_D1_BOUND_PARAMETERS - 7) // 4
+_CONTENT_FIELDS = ("post_url", "title", "created_at_raw", "created_at_basis",
+                   "created_at_precision", "qualifies_by")
+
+
+def _refresh_search_page(client, target, posts, checked_at):
+    """Refresh a stable FM search page in one guarded D1 transaction."""
+    batch = getattr(client, "batch_with_labels", None)
+    if (target.collector_kind != "fmkorea-search" or not callable(batch)
+            or not POSTS_PER_UPSERT < len(posts) <= _SEARCH_REFRESH_LIMIT):
+        return False
+    keys, content, seen = [], [], set()
+    for post in posts:
+        key = canonical_post_key(target, str(post["external_post_id"]).strip())
+        if (key in seen or post["created_at_basis"] not in TIME_BASES
+                or post["created_at_precision"] not in TIME_PRECISIONS):
+            return False
+        seen.add(key)
+        keys.extend((key, canonicalize_utc_text(post["created_at"]), post["upvotes"], post["comments"]))
+        fields = {name: post[name] for name in _CONTENT_FIELDS}
+        if any(not isinstance(value, str) or "\x00" in value for value in fields.values()):
+            return False
+        content.extend((key, json.dumps(fields, ensure_ascii=False, separators=(",", ":"))))
+    if sum(len(value.encode("utf-8")) for value in content) > 64 * 1024:
+        return False
+    # The archive/key pair is unique. Match the entire active page inside
+    # the batch. Additions, restorations and score or ordering changes use
+    # the normal chunked transaction, without touching this clock first.
+    gate_values = ", ".join(["(?, ?, ?, ?)"] * len(posts))
+    gate = (f"""
+        UPDATE archive_stats
+        SET latest_seen_at = max(latest_seen_at, ?),
+            stats_version = stats_version + 1, updated_at = ?
+        WHERE archive_key = ? AND updated_at IS NOT ?
+          AND ? = (
+            WITH incoming(key, stamp, votes, comments) AS (VALUES {gate_values})
+            SELECT count(*) FROM incoming AS i CROSS JOIN posts AS p
+            WHERE p.archive_key = ? AND p.canonical_post_key = i.key
+              AND p.status = 'active' AND p.created_at IS i.stamp
+              AND p.upvotes IS i.votes AND p.comments IS i.comments
+              AND p.last_seen_at IS NOT ?
+          )
+        RETURNING archive_key
+    """, [checked_at, checked_at, target.archive_key, checked_at, len(posts),
+          *keys, target.archive_key, checked_at])
+    # changes() is scoped to the preceding statement of this batch, as for
+    # subject stats. Do not name identity, score, sort or insert-only columns.
+    content_values = ", ".join(["(?, ?)"] * len(posts))
+    assignments = ", ".join(f"{name} = json_extract(i.fields, '$.{name}')" for name in _CONTENT_FIELDS)
+    update = (f"""
+        WITH incoming(key, fields) AS (VALUES {content_values})
+        UPDATE posts SET {assignments}, fetched_at = ?, last_seen_at = ?
+        FROM incoming AS i WHERE changes() = 1
+          AND posts.archive_key = ? AND posts.canonical_post_key = i.key
+        RETURNING id
+    """, [*content, checked_at, checked_at, target.archive_key])
+    clock, changed = batch([gate, update], ("stats", "post.refresh"))
+    return bool(clock["results"]) and len(changed["results"]) == len(posts)
+
+
 def upsert_posts(
     client: D1Client,
     target: TargetBoard,
@@ -374,6 +435,8 @@ def upsert_posts(
     on_batch_persisted: Optional[Callable[[int], None]] = None,
 ) -> None:
     checked_at = canonicalize_utc_text(checked_at)
+    if on_batch_persisted is None and _refresh_search_page(client, target, posts, checked_at):
+        return
     for offset in range(0, len(posts), POSTS_PER_UPSERT):
         observed_chunk = posts[offset : offset + POSTS_PER_UPSERT]
         distinct = {}
@@ -595,8 +658,7 @@ def _observation_stats_statements(target, posts, canonical_keys, checked_at):
 
 def _metric_update_statements(archive_key, posts, canonical_keys, checked_at):
     latest_posts = dict(zip(canonical_keys, posts))
-    content_columns = ("post_url", "title", "created_at_raw", "created_at_basis",
-                       "created_at_precision", "qualifies_by")
+    content_columns = _CONTENT_FIELDS
     incoming_columns = ("key", "upvotes", "comments", *content_columns)
     values = ", ".join("(" + ", ".join("?" for _ in incoming_columns) + ")"
                        for _ in latest_posts)
@@ -638,8 +700,7 @@ def _metric_update_statements(archive_key, posts, canonical_keys, checked_at):
 def _content_update_statement(archive_key, posts, canonical_keys, checked_at):
     # Preserve the latest source evidence without rewriting time/metric indexes.
     # Subject and first-source ownership remain insert-only.
-    columns = ("post_url", "title", "created_at_raw", "created_at_basis",
-               "created_at_precision", "qualifies_by")
+    columns = _CONTENT_FIELDS
     latest_posts = dict(zip(canonical_keys, posts))
     values = ", ".join("(" + ", ".join("?" for _ in range(len(columns) + 1)) + ")"
                        for _ in latest_posts)
