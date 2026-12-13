@@ -433,6 +433,8 @@ function renderOperations(report) {
   const data = [];
   const intakeRows = [];
   const gameRows = [];
+  const scanRows = [];
+  const stopNames = { lookback: "범위 도달", end: "마지막 쪽", time: "시간 한도", pages: "쪽수 한도", timeout: "요청 시간 초과" };
   const problems = [];
   if (report.history?.length) {
     const latest = Math.max(...report.history.map(row => Number(row.secondary_bytes)));
@@ -478,11 +480,18 @@ function renderOperations(report) {
       const topics = lane === "game" && key === "topics";
       const title = archive ? "비공개 기록 보관" : topics ? "커뮤니티 토픽" :
         key === "pipeline" ? name : `${name} · ${source?.name || sourceNames[key] || key}`;
+      const scan = event.scan;
+      if (scan) {
+        const goal = scan.target == null ? "—" : `${number(scan.target)}분`;
+        const age = scan.oldest == null ? "—" : `${number(scan.oldest)}분 전`;
+        scanRows.push([sourceNames[key] || key, `${number(scan.pages)}쪽 · ${number(scan.posts)}건`,
+          stopNames[scan.reason], goal, age]);
+      }
       if (topics && Date.parse(report.as_of) - Date.parse(event.at) > threshold * 3600000) problems.push("토픽 기록 지연");
       const blocked = source?.retry_at && Date.parse(source.retry_at) > Date.parse(report.as_of);
       const label = blocked ? `429 대기 · ${formatDate(source.retry_at)}까지` : healthNames[event.status] || "미확인";
       if (blocked || ["failed", "failure", "partial", "critical", "blocked"].includes(event.status)) {
-        problems.push(`${title} ${label}`);
+        problems.push(`${title} ${label}` + (scan ? ` · ${stopNames[scan.reason]} (${number(scan.pages)}쪽 확인)` : ""));
       }
       const outcome = archive && event.reports != null ? `${label} · 진단 ${number(event.reports)}건` : label;
       data.push([title, outcome, formatDate(event.at), formatDate(event.success_at || source?.last_success_at),
@@ -493,6 +502,9 @@ function renderOperations(report) {
   status.append(opsElement("summary", "출처별 마지막 실행과 성공 기록"),
     opsTable(["수집 경로", "상태", "최근 기록", "마지막 성공", "최근 문제"], data),
     opsElement("p", "실행 상태는 출처별로 다를 수 있습니다. 보류에는 요청 예산 소진과 재시도 대기도 포함됩니다."));
+  if (scanRows.length) status.append(opsElement("h3", "최근 글 탐색 범위"),
+    opsTable(["출처", "목록 확인", "종료 이유", "목표 범위", "가장 오래된 글"], scanRows),
+    opsElement("p", "목록 건수에는 중복이 포함될 수 있어요. 일부만 처리한 출처는 수집을 시작할 때 가장 오래된 글이 몇 분 전 글이었는지 표시합니다. 중간에 확인하지 못한 글이 있을 수 있어요."));
   root.append(opsElement("h3", "수집 상태"),
     opsElement("p", problems.length ? problems.join(" · ") : jobs.size < Object.keys(laneNames).length
       ? "아직 실행 기록이 없는 경로가 있습니다." : "최근 기록에서 실패가 발견되지 않았습니다.", problems.length ? "ops-warning" : ""), status);

@@ -6,7 +6,9 @@ import os
 import re
 from datetime import datetime, timezone
 
-from crawler.collection_health import AI_SOURCES, NORMAL_BUDGET_ERRORS, content_hold, result_health
+from crawler.collection_health import (
+    AI_SOURCES, HOT_TIME_STOPS, NORMAL_BUDGET_ERRORS, community_phases, content_hold, result_health,
+)
 from crawler.d1 import D1Client, _read_account_daily_usage
 
 # One row per UTC hour across *all* clients. Concurrent collectors increment
@@ -141,6 +143,52 @@ def _curation_intake(result):
     return counts
 
 
+def _hot_scan(row, lane):
+    """Summarize a single recent-list pass without retaining errors, links or IDs."""
+    phases = community_phases(row, lane)
+    if row.get('mode') != 'hot' or len(phases) != 1:
+        return None
+    phase = phases[0]
+    if (phase.get('run_type') != ('fmkorea_hot' if lane == 'fm' else 'hot_scan')
+            or row.get('status') not in ('completed', 'partial', 'failed')
+            or phase.get('status') != row['status']):
+        return None
+    pages, posts = phase.get('scanned_pages'), phase.get('scanned_posts')
+    if (type(pages) is not int or not 0 <= pages <= 1000 or type(posts) is not int
+            or not 0 <= posts <= 100_000 or (not pages and posts)):
+        return None
+    stop = phase.get('stop_reason')
+    if not isinstance(stop, str) or any(row.get(k) for k in (
+            'blocked_reason', 'persistence_error', 'persistence_warnings')):
+        return None
+    if row['status'] == 'failed':
+        if row.get('error') != stop or not stop.startswith(('Timed out while requesting ', 'Chrome timed out while requesting ')):
+            return None
+        reason = 'timeout'
+    elif row.get('error') or not pages:
+        return None
+    elif row['status'] == 'completed':
+        reason = {'lookback_reached': 'lookback', 'feed_end_reached': 'end', 'feed_exhausted': 'end'}.get(stop)
+    else:
+        reason = 'time' if stop in HOT_TIME_STOPS else {'page_limit': 'pages'}.get(stop)
+    if not reason:
+        return None
+
+    def minutes_before_start(stamp, low, high):
+        try:
+            age = (datetime.fromisoformat(row.get('cycle_started_at')) - datetime.fromisoformat(stamp))
+        except (ValueError, TypeError):
+            return None
+        minutes = int(age.total_seconds() // 60)
+        return minutes if low <= minutes <= high else None
+
+    # Explicit nulls clear optional values when json_patch merges consecutive runs.
+    return {'reason': reason, 'pages': pages, 'posts': posts,
+            'target': minutes_before_start(row.get('hot_cutoff'), 1, 1440),
+            'oldest': minutes_before_start(phase.get('oldest_seen_at'), 0, 1440)
+            if row['status'] == 'partial' else None}
+
+
 def _state(result, lane, timestamp):
     group = 'dc' if lane == 'finalize' else lane
     if group == 'curation':
@@ -175,6 +223,12 @@ def _state(result, lane, timestamp):
     attempts = {row.get('source'): row for row in (result.get('discovery') or {}).get('sources', [])
                 if row.get('source') in AI_SOURCES} if lane == 'ai' else {}
     phases = {row.get('target'): row for row in result.get('results', [])} if lane == 'finalize' else {}
+    hot = {}
+    if lane in ('fm', 'dc'):
+        for row in result.get('results', []):
+            source = row.get('target') or row.get('source_key')
+            if source in _SOURCES[lane]:
+                hot[source] = row
     state = {}
     for name, value in health.items():
         key = name.removeprefix('source:')
@@ -183,6 +237,10 @@ def _state(result, lane, timestamp):
         if lane == 'ai' and key in idle and value == 'deferred':
             continue
         item = {'status': value, 'at': timestamp}
+        if key in hot:
+            item['scan'] = scan = _hot_scan(hot[key], lane)
+            if scan and scan['reason'] in ('time', 'pages'):
+                value = item['status'] = 'partial'
         if key in attempts:
             source = attempts[key]
             item['intake'] = intake = _ai_intake(result, source)
@@ -231,7 +289,7 @@ def _state(result, lane, timestamp):
         elif value in ('failure', 'critical', 'partial'):
             item['problem_at'] = timestamp
         state[key] = item
-    if (lane == 'finalize' and health['pipeline'] in {'deferred', 'success'}
+    if (lane in ('dc', 'fm', 'finalize') and health['pipeline'] in {'deferred', 'success'}
             and any(event['status'] == 'partial' for event in state.values())):
         state['pipeline'] = {'status': 'partial', 'at': timestamp, 'problem_at': timestamp}
     return state

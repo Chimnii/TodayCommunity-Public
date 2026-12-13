@@ -556,6 +556,8 @@ class FmkoreaCycle:
             "error": error,
             "phase": asdict(summary) if summary is not None else None,
         }
+        if self.mode == CYCLE_MODE_HOT:
+            result["hot_cutoff"] = canonical_utc(self.hot_cutoff)
         if self.client:
             usage = d1_usage_summary(self.client, self._d1_usage_start)
             if usage is not None:

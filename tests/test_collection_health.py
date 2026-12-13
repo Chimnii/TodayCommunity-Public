@@ -15,6 +15,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ResultHealthTests(unittest.TestCase):
+    def test_fm_single_phase_time_limit_is_deferred_only_with_clean_evidence(self):
+        phase = {'run_type': 'fmkorea_hot', 'status': 'partial', 'stop_reason': 'request_timeout_budget',
+                 'scanned_pages': 17, 'scanned_posts': 340}
+        row = {'target': 'fmkorea-bayern-board', 'mode': 'hot', 'status': 'partial', 'phase': phase}
+        key = 'source:' + row['target']
+        def status(**patch):
+            return result_health({'status': 'completed', 'results': [{**row, **patch}]}, 'fm')[key]
+        self.assertEqual(status(), 'deferred')
+        self.assertEqual(result_health({'results': [row]}, 'dc')[key], 'failure')
+        for change in [{'status': 'failed'}, {'error': 'timeout'}, {'blocked_reason': 'blocked'},
+                       {'persistence_warnings': ['warning']}, {'persistence_error': 'write'},
+                       {'phase': None}, {'phases': [phase]}, {'phase': {**phase, 'status': 'failed'}},
+                       {'mode': 'backfill'}, {'phase': {**phase, 'stop_reason': 'deep_time_reservation'}},
+                       {'phase': {**phase, 'run_type': 'other'}}, {'phase': {**phase, 'stop_reason': 'other'}}]:
+            with self.subTest(change=change):
+                self.assertEqual(status(**change), 'failure')
+
     def test_budget_reason_never_masks_transport_or_persistence_error(self):
         base = {'target':'dcinside-singularity','status':'partial',
                 'phases':[{'status':'partial','stop_reason':'request_timeout_budget'}]}

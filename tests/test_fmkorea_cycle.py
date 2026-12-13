@@ -4,7 +4,7 @@ import html
 import sqlite3
 import unittest
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from io import BytesIO
 from pathlib import Path
@@ -362,6 +362,8 @@ class FmkoreaHotCycleTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["phase"]["stop_reason"], "request_timeout_budget")
+        self.assertEqual(result["hot_cutoff"],
+                         (NOW - timedelta(minutes=target.hot_lookback_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ"))
         self.assertEqual(result["phase"]["persisted_posts"], 1)
         self.assertEqual(
             client.query("SELECT external_post_id FROM posts"),

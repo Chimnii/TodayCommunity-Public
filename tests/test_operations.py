@@ -204,6 +204,66 @@ class OperationsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.add(1, 'game.d7')
 
+    def test_fm_partial_scan_reports_observed_depth_without_advancing_success(self):
+        key = 'fmkorea-bayern-board'
+        phase = {'run_type': 'fmkorea_hot', 'status': 'completed', 'scanned_pages': 5,
+                 'scanned_posts': 100, 'stop_reason': 'lookback_reached', 'extra': 'PRIVATE'}
+        row = {'target': key, 'status': 'completed', 'mode': 'hot', 'phase': phase,
+               'hot_cutoff': '2026-12-13T11:53:53Z', 'cycle_started_at': '2026-12-13T17:53:53Z'}
+        result = {'status': 'completed', 'results': [row]}
+        self.add(0, 'fm', result)
+        before = self.state('fm')[key]
+        self.assertEqual(before['scan']['reason'], 'lookback')
+        phase.update(scanned_pages=17, scanned_posts=340, oldest_seen_at='2026-12-13T16:47:00Z',
+                     stop_reason='request_timeout_budget', status='partial')
+        row['status'] = 'partial'
+        self.add(1, 'fm', result)
+        state = self.state('fm')
+        self.assertEqual(state[key]['status'], 'partial')
+        self.assertEqual(state['pipeline']['status'], 'partial')
+        self.assertEqual(state[key]['success_at'], before['success_at'])
+        self.assertEqual(state[key]['problem_at'], state[key]['at'])
+        self.assertEqual(state[key]['scan'], dict(reason='time', pages=17, posts=340, oldest=66, target=360))
+        phase.update(status='completed', stop_reason='feed_end_reached')
+        row['status'] = 'completed'
+        self.add(2, 'fm', result)
+        after = self.state('fm')[key]
+        self.assertEqual(after['status'], 'success')
+        self.assertEqual(after['scan'], dict(reason='end', pages=17, posts=340, target=360))
+        self.assertEqual(after['problem_at'], state[key]['problem_at'])
+        row.update(status='partial', persistence_warnings=['PRIVATE'])
+        phase.update(status='partial', stop_reason='request_timeout_budget')
+        self.add(3, 'fm', result)
+        self.assertEqual(self.state('fm')[key]['status'], 'failure')
+        self.assertNotIn('scan', self.state('fm')[key])
+        self.assertNotIn('PRIVATE', str(self.state('fm')))
+
+    def test_hot_scan_errors_keep_only_bounded_progress_and_do_not_leak_links(self):
+        key = 'dcinside-singularity'
+        phase = {'run_type': 'hot_scan', 'status': 'partial', 'scanned_pages': 7,
+                 'scanned_posts': 320, 'stop_reason': 'hot_deadline', 'oldest_seen_at': 'PRIVATE'}
+        row = {'target': key, 'status': 'partial', 'mode': 'hot', 'phases': [phase]}
+        result = {'status': 'completed', 'results': [row]}
+        self.add(0, 'dc', result)
+        self.assertEqual(self.state('dc')[key]['status'], 'partial')
+        self.assertEqual(self.state('dc')[key]['scan']['reason'], 'time')
+        self.assertIsNone(self.state('dc')[key]['scan'].get('oldest'))
+        for change in [dict(scanned_pages=True), dict(scanned_posts=-1), dict(scanned_pages=1001),
+                       dict(scanned_pages=0), dict(stop_reason='PRIVATE')]:
+            row['phases'] = [{**phase, **change}]
+            self.add(1, 'dc', result)
+            self.assertNotIn('scan', self.state('dc')[key])
+        row.update(status='failed', error='Timed out while requesting https://PRIVATE', phases=[phase])
+        phase.update(status='failed', stop_reason=row['error'], scanned_pages=0, scanned_posts=0)
+        self.add(2, 'dc', result)
+        event = self.state('dc')[key]
+        self.assertEqual(event['status'], 'failure')
+        self.assertEqual(event['scan'], dict(reason='timeout', pages=0, posts=0))
+        self.assertNotIn('PRIVATE', str(event))
+        row.update(status='cooldown', phases=[])
+        self.add(3, 'dc', result)
+        self.assertNotIn('scan', self.state('dc')[key])
+
     def test_ai_cooldown_and_partial_dc_are_independent(self):
         self.add(0, 'ai', {'status': 'partial', 'discovery': {'sources': [
             {'source': 'massgen', 'pages': [{'status': 'deferred'}]},

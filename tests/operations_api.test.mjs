@@ -302,6 +302,34 @@ test("operations responds generically when a query fails", async t => {
   assert.doesNotMatch(await response.text(), /PRIVATE/u);
 });
 
+test("list scan depth distinguishes time limits from network failures and hides raw diagnostics", async t => {
+  const db = database(t);
+  const scan = { reason: "time", pages: 17, posts: 340, target: 360, oldest: 66 };
+  const put = (lane, data) => db.sqlite.prepare("INSERT OR REPLACE INTO operations_lanes VALUES (?,?,?)")
+    .run(lane, new Date().toISOString(), JSON.stringify(data));
+  put("fm", {
+    pipeline: { status: "partial", scan },
+    "fmkorea-bayern-board": { status: "partial", scan: { ...scan, url: "PRIVATE" } },
+    "fmkorea-best-munich-search": { status: "success", scan: { ...scan, reason: "lookback", target: 180 } },
+    "dcinside-ai-utilize": { status: "partial", scan },
+  });
+  put("dc", {
+    "dcinside-singularity": { status: "failure", scan: { ...scan, reason: "timeout", pages: 0, posts: 0 } },
+    "dcinside-ai-utilize": { status: "partial", scan: { ...scan, target: -1, oldest: 1441 } },
+  });
+  const report = await (await get(db)).json();
+  const readScans = lane => report.lanes.find(row => row.lane === lane).events.map(event => event.scan);
+  assert.deepEqual(readScans("fm"), [undefined, scan, { reason: "lookback", pages: 17, posts: 340, target: 180 }, undefined]);
+  assert.deepEqual(readScans("dc"), [{ reason: "timeout", pages: 0, posts: 0, target: 360 }, { reason: "time", pages: 17, posts: 340 }]);
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
+  for (const change of [{ posts: 100001 }, { pages: 0 }, { pages: -1 }, { pages: true }, { pages: 1.5 },
+    { reason: "PRIVATE" }, { reason: "lookback" }, { reason: "timeout" }]) {
+    put("fm", { "fmkorea-bayern-board": { status: "partial", scan: { ...scan, ...change } } });
+    const rows = (await (await get(db)).json()).lanes.find(row => row.lane === "fm").events;
+    assert.equal(rows[0].scan, undefined);
+  }
+});
+
 test("finalization progress exposes only bounded aggregate counts", async t => {
   const db = database(t);
   db.sqlite.prepare("INSERT INTO operations_lanes VALUES (?,?,?)").run("finalize", new Date().toISOString(),

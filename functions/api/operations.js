@@ -97,6 +97,22 @@ function intakeSummary(lane, source, event) {
   return sample;
 }
 
+function hotScan(lane, source, event) {
+  const allowed = lane === "dc" ? sources : lane === "fm"
+    ? ["fmkorea-bayern-board", "fmkorea-best-bayern-search", "fmkorea-best-munich-search"] : [];
+  if (!allowed.includes(source) || !event.scan) return null;
+  const { reason, pages, posts, target, oldest } = event.scan;
+  const stops = event.status === "success" ? ["lookback", "end"]
+    : event.status === "partial" ? ["time", "pages"] : event.status === "failure" ? ["timeout"] : [];
+  if (!stops.includes(reason) || !Number.isSafeInteger(pages) || pages < 0 || pages > 1000 ||
+      !Number.isSafeInteger(posts) || posts < 0 || posts > 100000 ||
+      (!pages && (posts || reason !== "timeout"))) return null;
+  const scan = { reason, pages, posts };
+  if (Number.isSafeInteger(target) && target > 0 && target <= 1440) scan.target = target;
+  if (event.status === "partial" && Number.isSafeInteger(oldest) && oldest >= 0 && oldest <= 1440) scan.oldest = oldest;
+  return scan;
+}
+
 function clocks(row) {
   const { states } = row;
   const events = [];
@@ -104,6 +120,8 @@ function clocks(row) {
     if (source === "_usage") continue;
     if (!/^[a-z0-9_-]{1,64}$/u.test(source) || !["success", "failure", "critical", "deferred", "partial"].includes(event?.status)) continue;
     const progress = {};
+    const scan = hotScan(row.lane, source, event);
+    if (scan) progress.scan = scan;
     const intake = intakeSummary(row.lane, source, event);
     if (intake) progress.intake = intake;
     if (row.lane === "ai" && source === "history" &&
