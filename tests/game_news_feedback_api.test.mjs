@@ -335,11 +335,14 @@ test("feedback seeks requested posts and full candidate hashes while preserving 
     (1,'dislike','other','third','now',NULL)`);
 
   let plan;
+  const bindings = [];
   let writeLookupPlan;
   const db = {
     prepare(sql) {
       return {
         bind(...args) {
+          assert.ok(args.length <= 100, "D1 accepts at most 100 parameters per statement");
+          bindings.push(args.length);
           const steps = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args);
           plan = steps.map(row => row.detail).join("\n");
           if (sql.includes("LIMIT 2")) writeLookupPlan = plan;
@@ -358,6 +361,26 @@ test("feedback seeks requested posts and full candidate hashes while preserving 
   ]);
   assert.match(plan, /SEARCH p .*idx_game_posts_feedback_key .*external_post_id=\?/u);
   assert.match(plan, /SEARCH c .*url_sha256=\?/u);
+  const full = Array.from({ length: 98 }, (_, i) => i.toString(16).padStart(32, "0")).concat(keys);
+  const page = values => request(`feedback?${new URLSearchParams(values.map(key => ["post_key", key]))}`, { db });
+  const smaller = await page(full.slice(1));
+  assert.equal(smaller.status, 200);
+  assert.equal(bindings.at(-1), 100);
+  const largest = await page(full);
+  assert.equal(largest.status, 200);
+  assert.equal(bindings.at(-1), 2);
+  assert.equal(largest.headers.get("Cache-Control"), "private, no-store");
+  const result = (await body(largest)).items;
+  assert.deepEqual(result.map(row => row.post_key), full);
+  assert.deepEqual(result.slice(1), (await body(smaller)).items);
+  assert.equal(result.at(-1).hidden, true);
+  assert.equal(result.at(-1).reason_code, "cleared");
+  assert.equal(result.at(-2).feedback_version, 0);
+  assert.match(plan, /SEARCH p .*idx_game_posts_feedback_key .*external_post_id=\?/u);
+  assert.match(plan, /SEARCH c .*url_sha256=\?/u);
+  const queries = bindings.length;
+  assert.equal((await page([...full, "d".repeat(32)])).status, 400);
+  assert.equal(bindings.length, queries);
   const writeRating = postKey => request("feedback", {
     method: "POST", headers: writeHeaders, db,
     body: { post_key: postKey, rating_level: 1, idempotency_key: "write-lookup-regression" },

@@ -199,7 +199,10 @@ async function listFeedbackState(db, actor, postKeys) {
   if (!postKeys.length) {
     return [];
   }
-  const placeholders = postKeys.map(() => "?").join(", ");
+  // The actor consumes one of D1's 100 bindings. Keep direct index probes
+  // for smaller pages and pack a full page into a single array parameter.
+  const packed = postKeys.length > 99;
+  const placeholders = packed ? "SELECT value FROM json_each(?)" : postKeys.map(() => "?").join(", ");
   // Match the full candidate hash even when a legacy external ID differs from its prefix.
   const rows = await queryAll(
     db,
@@ -231,7 +234,7 @@ async function listFeedbackState(db, actor, postKeys) {
       AND p.external_post_id IN (${placeholders})
     ORDER BY p.external_post_id
     `,
-    [actor, ...postKeys]
+    packed ? [actor, JSON.stringify(postKeys)] : [actor, ...postKeys]
   );
   const byKey = new Map(rows.map((row) => [String(row.post_key), row]));
   return postKeys.map((postKey) => {
