@@ -1,7 +1,37 @@
 """Stage unseen DC posts while continuing normal updates of published posts."""
 import json
+import re
 
 CURATED_SOURCES = ("dcinside-singularity", "dcinside-ai-utilize")
+
+
+def title_receipt_times(raw):
+    """Return the original slot -> Unix seconds mapping for one 256-ID block.
+
+    Legacy keys are decimal slots. New entries group slots by the exact
+    second of the decision, e.g. {"t1797110000":"~00~0f~ff"}. The delimiter
+    and two fixed hex digits make membership unambiguous within a block.
+    """
+    slots = {}
+    for key, value in json.loads(raw).items():
+        if not key.startswith("t"):
+            slots[key] = value
+            continue
+        if (not re.fullmatch(r"t[0-9]+", key) or not isinstance(value, str)
+                or not re.fullmatch(r"(?:~[0-9a-f]{2})+", value)):
+            raise ValueError("Invalid grouped DC title decision")
+        stamp = int(key[1:])
+        for token in value.split("~")[1:]:
+            slots[str(int(token, 16))] = stamp
+    return slots
+
+
+# Both insert paths must recheck the same decision inside the statement.
+# This is only for the title stage. Newly qualified posts always advance.
+_RECEIVED = """(
+    json_type(r.decisions,'$."' || (CAST(j.value->>'external_post_id' AS INTEGER)%256) || '"') IS NOT NULL
+    OR instr(coalesce(r.decisions,''),printf('~%02x',CAST(j.value->>'external_post_id' AS INTEGER)%256))>0
+)"""
 
 
 def pending_titles(client, source, now, limit):
@@ -24,7 +54,7 @@ def _groupable(post):
             and len(json.dumps(post, ensure_ascii=False).encode()) <= 4096)
 
 
-_STAGE_TITLES = """
+_STAGE_TITLES = f"""
     INSERT INTO dc_pending_titles(source_key,block_id,entries)
     SELECT ?1,CAST(b.key AS INTEGER),
            json_group_object(j.value->>'external_post_id',json_array(?2,j.value))
@@ -32,7 +62,7 @@ _STAGE_TITLES = """
     LEFT JOIN dc_title_receipts r ON r.source_key=?1 AND r.block_id=CAST(b.key AS INTEGER)
     LEFT JOIN dc_pending_titles p ON p.source_key=?1 AND p.block_id=CAST(b.key AS INTEGER)
     CROSS JOIN json_each(b.value) j
-    WHERE json_type(r.decisions,'$."' || (CAST(j.value->>'external_post_id' AS INTEGER)%256) || '"') IS NULL
+    WHERE NOT {_RECEIVED}
       AND json_type(p.entries,'$."' || (j.value->>'external_post_id') || '"') IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM dc_curation_queue q WHERE q.source_key=?1
@@ -70,7 +100,7 @@ def _prior_observations(client, source, ids):
             if row["block_id"] is None:
                 published.add(row["external_post_id"])
             else:
-                receipts[row["block_id"]] = json.loads(row["decisions"])
+                receipts[row["block_id"]] = title_receipt_times(row["decisions"])
         if len(published) <= len(ids):
             return published.intersection(ids), receipts
     # Sparse pages and ambiguous ranges use the original exact lookup.
@@ -104,7 +134,7 @@ def stage_observations(client, target, posts, checked_at):
                 incoming.append(post)
         statements = []
         if incoming:
-            statements.append(("""
+            statements.append((f"""
                 INSERT INTO dc_curation_queue(source_key,external_post_id,stage,payload,available_at)
                 SELECT ?, value->>'external_post_id',
                        CASE WHEN value->>'qualifies_by'='none' THEN 'title' ELSE 'body' END,
@@ -112,7 +142,7 @@ def stage_observations(client, target, posts, checked_at):
                 WHERE value->>'qualifies_by'!='none' OR NOT EXISTS (
                     SELECT 1 FROM dc_title_receipts r WHERE r.source_key=?1
                     AND r.block_id=CAST(j.value->>'external_post_id' AS INTEGER)/256
-                    AND json_type(r.decisions,'$."' || (CAST(j.value->>'external_post_id' AS INTEGER)%256) || '"') IS NOT NULL
+                    AND {_RECEIVED}
                 )
                 ON CONFLICT(source_key,external_post_id) DO UPDATE
                 SET stage='body', payload=excluded.payload, available_at=excluded.available_at, attempts=0

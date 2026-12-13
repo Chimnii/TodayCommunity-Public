@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import unittest
@@ -251,6 +252,37 @@ def post(post_id: int, created_at: str, upvotes: int = 5) -> DcinsidePost:
 
 
 class CrawlCycleTests(unittest.TestCase):
+    def test_mixed_title_receipts_keep_exact_decision_times_in_a_block(self):
+        from crawler.dc_curation import title_receipt_times
+        stamps = {"1": 1797110000, "t1797110001": "~00~0f~ff", "t1797110060": "~ab"}
+        self.assertEqual(title_receipt_times(json.dumps(stamps)), {
+            "0": 1797110001, "1": 1797110000, "15": 1797110001,
+            "171": 1797110060, "255": 1797110001,
+        })
+        for invalid in ("~a", "~f0ff", "0a", "~01~", False, []):
+            with self.assertRaises(ValueError):
+                title_receipt_times(json.dumps({"t1797110000": invalid}))
+
+    def test_receipt_membership_matches_all_256_slots_in_dense_sparse_and_large_posts(self):
+        from crawler.dc_curation import pending_titles, stage_observations
+        target = get_target("dcinside-singularity")
+        stamp = "2026-12-12T06:00:00Z"
+        selected = set(range(0, 256, 3)) | {1, 11, 16, 31, 241, 254}
+        grouped = {"15": 12, "t1797110000": "".join(f"~{i:02x}" for i in sorted(selected - {15}))}
+        for step, size in [(80, 12), (5, 12), (5, 4100)]:
+            with self.subTest(step=step, size=size):
+                client = SqliteClient()
+                client.query("INSERT INTO dc_title_receipts VALUES(?,1,?)", [target.key, json.dumps(grouped)])
+                posts = [dict(post(i, stamp, 0).__dict__, title="a" * size) for i in range(255, 513)]
+                for start in range(0, len(posts), step):
+                    stage_observations(client, target, posts[start:start + step], stamp)
+                ready = pending_titles(client, target.key, stamp, 300)
+                self.assertEqual({int(r["external_post_id"]) for r in ready},
+                                 set(range(255, 513)) - {256 + i for i in selected})
+                stage_observations(client, target, [post(511, stamp, 10).__dict__], stamp)
+                self.assertEqual(client.query("SELECT external_post_id FROM dc_curation_queue WHERE stage='body'"),
+                                 [{"external_post_id": "511"}])
+
     def test_dense_dc_pages_skip_receipts_but_keep_updates_and_promotions(self):
         from crawler.dc_curation import pending_titles, stage_observations
         client = RecordingSqliteClient()
