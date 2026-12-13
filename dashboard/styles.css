@@ -349,8 +349,8 @@ a {
   color: var(--color-primary);
 }
 
-.archive-tab[data-growth] { position: relative; }
-.archive-tab[data-growth]::before {
+.archive-tab[data-growth], #added-order[data-more-arrivals="true"] { position: relative; }
+.archive-tab[data-growth]::before, #added-order[data-more-arrivals="true"]::before {
   content: "";
   position: absolute;
   top: 2px;
@@ -359,6 +359,12 @@ a {
   height: 6px;
   border-radius: 50%;
   background-color: var(--color-primary);
+}
+
+#added-order[data-more-arrivals="true"]::before {
+  top: -3px;
+  right: -3px;
+  outline: 2px solid var(--color-canvas);
 }
 
 .archive-section {

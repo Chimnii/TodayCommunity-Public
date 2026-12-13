@@ -79,6 +79,9 @@ export function readingHistory(store) {
   // changes, pagination and re-renders after a favorite or summary action.
   let baseline = enabled ? readFronts(store) : {};
   let front = { ...baseline };
+  // Keep this hint only during the visit. It needs no additional local
+  // records or network request, and never implies an exact unread count.
+  const outside = new Map();
   return {
     grew(row) {
       const key = row?.archive_key;
@@ -86,12 +89,33 @@ export function readingHistory(store) {
       return Boolean(prior && validCount(row) && row.stats_version > prior.stats_version &&
         row.active_post_count > prior.active_post_count);
     },
-    observe(target, posts, catalog) {
+    moreArrivals(row) {
+      const key = row?.archive_key;
+      return Boolean(enabled && validCount(row) && outside.get(key)?.version === row.stats_version &&
+        counts[key]?.stats_version === row.stats_version);
+    },
+    observe(target, posts, catalog, order = "created_at") {
       if (!enabled) return;
       const row = boards.has(target) && Array.isArray(catalog) && catalog.find(item => item?.archive_key === target);
       if (validCount(row)) {
         const saved = readCounts(store);
         const version = Math.max(saved[target]?.stats_version ?? -1, counts[target]?.stats_version ?? -1);
+        if (row.stats_version >= version && target !== "ai-practice") {
+          const hint = outside.get(target);
+          const previous = counts[target];
+          const anchor = hint?.version === version ? hint :
+            previous?.stats_version === version && front[target] && row.stats_version > version
+              ? { id: front[target].id, count: previous.active_post_count } : null;
+          if (order === "created_at" && anchor && posts.length) {
+            // Count a link even if it is already open. Otherwise opening a
+            // visible post would itself suggest that another one was missed.
+            const visible = new Set(posts.filter(p => boardKey(target, p) && p.post_id > anchor.id)
+              .map(p => p.post_id));
+            if (row.active_post_count - anchor.count > visible.size) {
+              outside.set(target, { ...anchor, version: row.stats_version });
+            } else outside.delete(target);
+          } else outside.delete(target);
+        }
         if (row.stats_version > version) {
           saved[target] = { active_post_count: row.active_post_count, stats_version: row.stats_version };
           counts = saved;
@@ -147,10 +171,16 @@ export function readingHistory(store) {
         enabled = get(store, OFF, false) !== true;
         opened = enabled ? readOpened(store) : new Set();
       }
-      if (key === null || key === OFF || key === COUNTS) counts = enabled ? readCounts(store) : {};
+      if (key === null || key === OFF || key === COUNTS) {
+        counts = enabled ? readCounts(store) : {};
+        for (const [board, hint] of outside) {
+          if (key === OFF || counts[board]?.stats_version !== hint.version) outside.delete(board);
+        }
+      }
       // A restored browser tab is the same visit. Keep its original marker
       // unless the visitor cleared or disabled history while away.
       if (key === OFF || ((key === FRONTS || key === null) && (!enabled || !get(store, FRONTS, null)))) {
+        outside.clear();
         baseline = enabled ? readFronts(store) : {};
         front = { ...baseline };
       }

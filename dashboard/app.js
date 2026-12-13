@@ -359,6 +359,7 @@ function refreshReadingStatus() {
     if (post) showReadingStatus(link, reading.status(state.target, post));
   }
   updateReadingSummary();
+  refreshArrivalHint();
   for (const tab of elements.archiveTabs.querySelectorAll("[data-board-key]")) {
     const key = tab.dataset.boardKey;
     renderTabGrowth(tab, state.archive?.archives?.find(row => row.archive_key === key));
@@ -627,7 +628,7 @@ async function loadArchive() {
     archiveBootstrapSnapshot = null;
     if (reading && state.target !== FAVORITES_TARGET && !filteredArchiveRequest() &&
         [defaultSortForTarget(), "added"].includes(state.sortBy) && Number(payload.pagination?.page) === 1) {
-      reading.observe(state.target, payload.posts || [], state.archive.archives);
+      reading.observe(state.target, payload.posts || [], state.archive.archives, state.sortBy);
     }
 
     if (hasSecretLinkSession()) {
@@ -892,7 +893,19 @@ function syncAddedOrder() {
   const active = state.sortBy === "added";
   elements.addedOrder.hidden = !supported;
   elements.addedOrder.setAttribute("aria-pressed", String(active));
-  elements.addedOrder.title = active ? "최신순으로 돌아가기" : "작성일과 관계없이 최근 추가된 글부터 보기";
+  refreshArrivalHint();
+}
+
+function refreshArrivalHint() {
+  const button = elements.addedOrder;
+  if (!button) return;
+  const more = Boolean(reading && !button.hidden && state.dataSource === "live" &&
+    state.sortBy === "created_at" && state.page === 1 && !filteredArchiveRequest() &&
+    reading.moreArrivals(state.archive?.archives?.find(row => row.archive_key === state.target)));
+  button.setAttribute("data-more-arrivals", String(more));
+  button.title = more ? "첫 화면 밖에도 추가된 글이 있을 수 있어요. 추가순으로 보기"
+    : state.sortBy === "added" ? "최신순으로 돌아가기" : "작성일과 관계없이 최근 추가된 글부터 보기";
+  button.setAttribute("aria-label", more ? "추가순, 첫 화면 밖에도 추가된 글이 있을 수 있어요" : "추가순");
 }
 
 function applyContentKindMode() {

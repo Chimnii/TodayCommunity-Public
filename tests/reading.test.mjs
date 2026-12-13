@@ -96,6 +96,56 @@ test("tab growth is a net increase since that board's own front, never a heartbe
   assert.doesNotMatch([...store.values.values()].join(""), /PRIVATE|favorites/u);
 });
 
+test("a late arrival off the first page suggests added order without an extra saved record", () => {
+  const store = fixtureStore();
+  const row = (n, v, key = dc) => ({ archive_key: key, active_post_count: n, stats_version: v });
+  readingHistory(store).observe(dc, [post(10, 16)], [row(90, 5)]);
+  const h = readingHistory(store);
+  const before = [...store.values.keys()];
+  h.observe(dc, [post(10, 16)], [row(91, 6)]);
+  assert.equal(h.moreArrivals(row(91, 6)), true);
+  assert.equal(h.moreArrivals(row(90, 5)), false);
+  assert.equal(h.moreArrivals(row(91, 6, ai)), false);
+  assert.equal(h.moreArrivals(undefined), false);
+  // Re-rendering a newer first page, reading a different board and going
+  // back to a cached result should not erase this visit's hint.
+  h.observe(dc, [post(12, 17), post(10, 16)], [row(92, 7)]);
+  h.observe("all", [post(11, 13)], [row(92, 7)]);
+  h.observe(dc, [post(10, 16)], [row(90, 5)], "added");
+  assert.equal(h.moreArrivals(row(92, 7)), true);
+  assert.deepEqual([...store.values.keys()], before);
+  h.observe(dc, [post(12, 17), post(11, 13)], [row(92, 7)], "added");
+  assert.equal(h.moreArrivals(row(92, 7)), false);
+  h.observe(dc, [post(12, 17), post(10, 16)], [row(92, 7)]);
+  assert.equal(h.moreArrivals(row(92, 7)), false);
+});
+
+test("opened links are still visible and a larger page can explain all net growth", () => {
+  const store = fixtureStore();
+  const row = (n, v) => ({ archive_key: dc, active_post_count: n, stats_version: v });
+  const h = readingHistory(store);
+  h.observe(dc, [post(13, 17)], [row(20, 1)]);
+  assert.equal(h.moreArrivals(row(20, 1)), false);
+  h.open(15);
+  h.observe(dc, [post(15, 18), post(14, 16)], [row(22, 2)]);
+  assert.equal(h.moreArrivals(row(22, 2)), false);
+  h.observe(dc, [post(18, 19), post(17, 18)], [row(25, 3)]);
+  assert.equal(h.moreArrivals(row(25, 3)), true);
+  h.observe(dc, [post(18, 19), post(17, 18), post(16, 15)], [row(25, 3)]);
+  assert.equal(h.moreArrivals(row(25, 3)), false);
+  h.observe(dc, [post(18, 19)], [row(26, 4)]);
+  assert.equal(h.moreArrivals(row(26, 4)), true);
+  store.removeItem("tc-reading-counts-v1");
+  h.sync("tc-reading-counts-v1");
+  assert.equal(h.moreArrivals(row(26, 4)), false);
+  h.observe(dc, [post(18, 19)], [row(26, 4)]);
+  assert.equal(h.moreArrivals(row(26, 4)), false);
+  h.observe(dc, [post(18, 19)], [row(27, 5)]);
+  store.setItem("tc-reading-off-v1", "true");
+  h.sync("tc-reading-off-v1");
+  assert.equal(h.moreArrivals(row(27, 5)), false);
+});
+
 test("storage denial, malformed preferences and bounded open history degrade locally", () => {
   const denied = { getItem() { throw new Error("disabled"); }, setItem() { throw new Error("disabled"); } };
   const memory = readingHistory(denied);
