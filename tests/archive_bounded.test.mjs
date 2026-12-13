@@ -45,6 +45,32 @@ async function request(data, params, headers = {}) {
   return { response, body };
 }
 
+test("latest pages verify the newest active arrival even when it is not on screen", async () => {
+  const data = fixture(420);
+  const key = "dcinside-singularity";
+  data.sqlite.exec("UPDATE posts SET created_at='2020-01-01T00:00:00Z' WHERE id=420");
+  for (const params of ["", "target=all", "target=all&exclude_archive=game-news"]) {
+    const { body } = await request(data, params);
+    assert.equal(body.posts[0].post_id, 419);
+    assert.deepEqual(body.summary.arrival_heads, [{ archive_key: key, post_id: 420 }]);
+    assert.doesNotMatch(JSON.stringify(body), /reading_bucket|arrival_groups/);
+  }
+  for (const params of ["page=2", "sort=added", "sort=comments", "q=needle", "target=all&exclude_archive=" + key]) {
+    const { body } = await request(data, params);
+    assert.equal(body.summary.arrival_heads, undefined);
+  }
+  data.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=420");
+  const hidden = (await request(data, "")).body;
+  assert.equal(hidden.summary.arrival_heads, undefined);
+  assert.doesNotMatch(JSON.stringify(hidden), /reading_bucket|arrival_groups/);
+  data.sqlite.exec("UPDATE posts SET status='active' WHERE id=420");
+  data.sqlite.exec("UPDATE archive_arrival_groups SET ids=json_object('1',420) WHERE bucket=1");
+  assert.equal((await request(data, "")).body.summary.arrival_heads, undefined);
+  data.sqlite.exec("UPDATE archive_arrival_groups SET ids=json_object('165',421) WHERE bucket=1");
+  assert.equal((await request(data, "")).body.summary.arrival_heads, undefined);
+  data.sqlite.close();
+});
+
 test("retiring Zeus hides its preserved rows and metadata from direct and combined archives", async () => {
   const data = fixture(3);
   try {
@@ -446,18 +472,21 @@ test("archive privacy changes after metadata lookup cannot expose posts or curso
       data.db.prepare = (sql) => {
         const statement = originalPrepare(sql);
         if (!sql.includes("COALESCE(stats.stats_version")) return statement;
-        return {
-          ...statement,
+        const afterStats = bound => ({
+          ...bound,
+          bind(...args) { return afterStats(bound.bind(...args)); },
           async all() {
-            const result = await statement.all();
+            const result = await bound.all();
             data.sqlite.exec("UPDATE archives SET is_public=0 WHERE archive_key='dcinside-singularity'");
             return result;
           },
-        };
+        });
+        return afterStats(statement);
       };
       try {
         const page = (await request(data, new URLSearchParams(params))).body;
         assert.equal(page.posts.length, 0);
+        assert.equal(page.summary.arrival_heads, undefined);
         assert.equal(page.pagination.previous_cursor, null);
         assert.equal(page.pagination.next_cursor, null);
         if (page.pagination.mode === "sequential") {

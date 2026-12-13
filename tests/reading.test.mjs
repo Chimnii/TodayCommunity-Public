@@ -38,6 +38,30 @@ test("only a later visit marks new arrivals, including out-of-order inserts and 
   assert.doesNotMatch([...store.values.values()].join(""), /PRIVATE|https:|private\.invalid/u);
 });
 
+test("an insertion outside the newest page is not new on the first added-order visit", () => {
+  const store = fixtureStore();
+  const newest = post(10, 23);
+  const earlier = { ...post(14, 10), first_seen_at: newest.first_seen_at };
+  const later = { ...post(15, 11), first_seen_at: post(9, 16).first_seen_at };
+  const heads = [earlier, post(26, 24, ai), null, post("30", 24)];
+  const visit = readingHistory(store);
+  visit.observe(dc, [newest], [], "created_at", heads);
+  visit.observe("all", [newest], [], "created_at", heads);
+  assert.equal(visit.status(dc, earlier), "");
+  const next = readingHistory(store);
+  assert.equal(next.status(dc, earlier), "");
+  assert.equal(next.status("all", earlier), "");
+  assert.equal(next.status(dc, later), "new");
+  assert.equal(next.status("all", later), "new");
+  assert.equal(next.status("all", post(30, 24, ai)), "");
+  next.observe(dc, [newest], [], "created_at", [post(11, 22)]);
+  assert.equal(readingHistory(store).status(dc, earlier), "");
+  next.observe(dc, [later, earlier], [], "added");
+  assert.equal(next.status(dc, later), "new");
+  assert.equal(readingHistory(store).status(dc, later), "");
+  assert.doesNotMatch([...store.values.values()].join(""), /PRIVATE|https:|private\.invalid/u);
+});
+
 test("an older tab cannot roll back a newer listing and all-tab subgroups are independent", () => {
   const store = fixtureStore();
   const oldTab = readingHistory(store);

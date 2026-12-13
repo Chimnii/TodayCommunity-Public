@@ -556,6 +556,26 @@ function addedWindow(archives, at, direction, limit, selection, probe = false) {
     ) ORDER BY posts.id ${order} LIMIT ${limit}` };
 }
 
+// A late addition can be outside the first page even on the day it arrives.
+// Unpack at most one 256-ID directory per board inside the Worker. The
+// directory also indexes hidden posts and must never reach the response.
+function arrivalHead(row) {
+  if (!row.reading_bucket) return null;
+  try {
+    const [bucket, slots] = JSON.parse(row.reading_bucket);
+    if (!Number.isSafeInteger(bucket) || bucket < 0 || !slots || typeof slots !== "object" || Array.isArray(slots)) return null;
+    let id = 0;
+    for (const [slot, value] of Object.entries(slots)) {
+      if (!Number.isSafeInteger(value) || value <= 0 || Math.floor(value / 256) !== bucket ||
+          String(value % 256) !== slot) return null;
+      id = Math.max(id, value);
+    }
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
 function scanWindow(rows, through, sort) {
   // Stop at the actual cursor boundary. Lookahead rows and earlier windows
   // visited during a quick jump do not belong to this page.
@@ -1048,11 +1068,18 @@ export async function onRequestGet(context) {
       if (edgeCache) await storePublicCache(edgeCache, cacheKey, response.clone(), context);
       return response;
     }
-    const statsStatement = db
+    const readHeads = !filteredMode && !cursor && requestedPage === 1 && sort === "created_at";
+    const headScope = !allArchives ? "archive.archive_key = ?" : excludedArchives.length
+      ? `archive.archive_key NOT IN (${excludedArchives.map(() => "?").join(",")})` : "1";
+    let statsStatement = db
       .prepare(
         `
         SELECT archive.archive_key, archive.display_name, archive.description,
                archive.content_kind, archive.display_order, archive.updated_at,
+               ${readHeads ? `CASE WHEN ${headScope} THEN (
+                 SELECT json_array(b.bucket,json(b.ids)) FROM archive_arrival_groups b
+                 WHERE b.archive_key=archive.archive_key ORDER BY b.bucket DESC LIMIT 1
+               ) END AS reading_bucket,` : ""}
                ${rankEligible && !rankRequested ? "(SELECT mode FROM archive_rank_state WHERE id = 1) AS rank_mode," : ""}
                COALESCE(stats.active_post_count, 0) AS active_post_count,
                COALESCE(stats.latest_seen_at, '') AS latest_seen_at,
@@ -1065,6 +1092,9 @@ export async function onRequestGet(context) {
         ORDER BY archive.display_order ASC, archive.archive_key ASC
         `
       );
+    if (readHeads && (!allArchives || excludedArchives.length)) {
+      statsStatement = statsStatement.bind(...(allArchives ? excludedArchives : [target]));
+    }
     const [statsResult, rankState] = rankRequested
       ? await db.batch([statsStatement, db.prepare(rankStateSql)])
       : [await statsStatement.all()];
@@ -1281,6 +1311,21 @@ export async function onRequestGet(context) {
       `).bind(target, visibleLimit, reversePage ? reverseOffset : offset));
     }
 
+    // Recheck the highest ID against live public rows in the same batch as
+    // the listing. Never walk backwards through hidden or missing rows.
+    const heads = new Map();
+    if (readHeads && relevantStatsRows.length <= MAX_ARCHIVE_FILTER_KEYS) {
+      for (const row of relevantStatsRows) {
+        const id = arrivalHead(row);
+        if (id) heads.set(row.archive_key, id);
+      }
+    }
+    const headIndex = batchStatements.length;
+    if (heads.size) {
+      batchStatements.push(db.prepare(`SELECT p.archive_key, p.id AS post_id FROM posts p
+        CROSS JOIN archives a ON a.archive_key=p.archive_key AND a.is_public=1
+        WHERE p.status='active' AND p.id IN (${[...heads].map(() => "?").join(",")})`).bind(...heads.values()));
+    }
     batchResults ??= await db.batch(batchStatements);
     const sourceResult = batchResults[0];
     const runResult = batchResults[1];
@@ -1360,6 +1405,9 @@ export async function onRequestGet(context) {
       return post.archive_key === "game-news"
         ? { ...post, feedback_key: String(post.external_post_id || "") } : post;
     });
+    const arrivalHeads = (heads.size ? batchResults[headIndex].results : [])
+      .filter(row => heads.get(row.archive_key) === row.post_id && posts.some(p => p.archive_key === row.archive_key))
+      .map(({ archive_key, post_id }) => ({ archive_key, post_id }));
     const visibleFrom = posts.length > 0 ? offset + 1 : 0;
     const visibleTo = posts.length > 0 ? offset + posts.length : 0;
 
@@ -1382,6 +1430,7 @@ export async function onRequestGet(context) {
         filtered_posts: filteredMode ? null : totalPosts,
         latest_seen_at: statsSummary.latestSeenAt,
         stats_version: statsSummary.statsVersion,
+        ...(arrivalHeads.length ? { arrival_heads: arrivalHeads } : {}),
         exported_posts: posts.length,
         recent_runs: listOnly ? null : runs.length,
       },

@@ -645,7 +645,8 @@ async function loadArchive() {
     archiveBootstrapSnapshot = null;
     if (reading && state.target !== FAVORITES_TARGET && !filteredArchiveRequest() &&
         [defaultSortForTarget(), "added"].includes(state.sortBy) && Number(payload.pagination?.page) === 1) {
-      reading.observe(state.target, payload.posts || [], state.archive.archives, state.sortBy);
+      reading.observe(state.target, payload.posts || [], state.archive.archives, state.sortBy,
+        payload.summary?.arrival_heads);
     }
 
     if (hasSecretLinkSession()) {

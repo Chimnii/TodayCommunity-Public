@@ -489,6 +489,9 @@ class SearchPageRefreshTests(unittest.TestCase):
     def setUp(self):
         self.old = SqliteClient()
         self.new = self.Client()
+        # Schema seeds use SQLite's current second. Start the two writers
+        # from the same snapshot even if setup crosses a second boundary.
+        self.old.connection.backup(self.new.connection)
         self.board = get_target("fmkorea-best-munich-search")
         self.second = get_target("fmkorea-best-bayern-search")
         self.posts = [sample_post(i) for i in range(1, 21)]

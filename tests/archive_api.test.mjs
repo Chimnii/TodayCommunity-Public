@@ -680,7 +680,8 @@ test("validates well-formed targets against public archives", async () => {
   assert.equal(database.calls[0].method, "all");
   assert.match(database.calls[0].sql, /LEFT JOIN archive_stats AS stats/);
   assert.match(database.calls[0].sql, /archive\.is_public = 1/);
-  assert.deepEqual(database.calls[0].values, []);
+  assert.match(database.calls[0].sql, /CASE WHEN archive\.archive_key = \?/);
+  assert.deepEqual(database.calls[0].values, ["missing-archive"]);
 });
 
 test("rejects the retired Zeus gallery even when its collection source is preserved", async () => {

@@ -50,7 +50,7 @@ function readFronts(store) {
     for (const key of [board, "all/" + board]) {
       const mark = entries?.[key];
       if (positiveId(mark?.id) && Number.isFinite(mark.at) && Number.isFinite(mark.floor)) {
-        result[key] = { id: mark.id, at: mark.at, floor: mark.floor };
+        result[key] = { id: mark.id, at: mark.at, floor: mark.floor, verified: mark.verified === true };
       }
     }
   }
@@ -94,7 +94,7 @@ export function readingHistory(store) {
       return Boolean(enabled && validCount(row) && outside.get(key)?.version === row.stats_version &&
         counts[key]?.stats_version === row.stats_version);
     },
-    observe(target, posts, catalog, order = "created_at") {
+    observe(target, posts, catalog, order = "created_at", heads) {
       if (!enabled) return;
       const row = boards.has(target) && Array.isArray(catalog) && catalog.find(item => item?.archive_key === target);
       if (validCount(row)) {
@@ -132,6 +132,18 @@ export function readingHistory(store) {
         const date = rankedAt(target, post);
         if (date) mark.floor = Math.min(mark.floor, date);
       }
+      // Only boards visible on this page can advance. Verified IDs also
+      // account for older publications inserted below the visible window.
+      if (order === "created_at" && Array.isArray(heads)) {
+        for (const head of heads) {
+          if (!head) continue;
+          const mark = seen[boardKey(target, head)];
+          if (mark && head.post_id >= mark.id) {
+            mark.id = head.post_id;
+            mark.verified = true;
+          }
+        }
+      }
       // Don't let older cached HTML or a different browser tab move a
       // frontier back. Only a newly observed head advances it.
       const saved = readFronts(store);
@@ -139,8 +151,8 @@ export function readingHistory(store) {
       for (const [key, mark] of Object.entries(seen)) {
         const previous = front[key];
         if (!Number.isFinite(mark.floor)) mark.floor = 0;
-        if (previous && previous.id >= mark.id) continue;
-        if (saved[key] && saved[key].id >= mark.id) continue;
+        if ([previous, saved[key]].some(old => old && (old.id > mark.id ||
+            (old.id === mark.id && (old.verified || !mark.verified))))) continue;
         if (!Object.hasOwn(baseline, key)) baseline[key] = mark;
         front[key] = mark;
         saved[key] = mark;
@@ -153,6 +165,7 @@ export function readingHistory(store) {
       if (opened.has(post.post_id)) return "opened";
       const prior = baseline[boardKey(target, post)];
       if (!prior || post.post_id <= prior.id) return "";
+      if (prior.verified) return "new";
       // Posts inserted between two previously visible titles can carry
       // old source timestamps. Older pages alone must not become new.
       const inside = prior.floor && rankedAt(target, post) >= prior.floor;
