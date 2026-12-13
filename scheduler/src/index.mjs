@@ -5,6 +5,8 @@ const PUBLIC_DESTINATION = "dcinside";
 const FMKOREA_DESTINATION = "fmkorea";
 const GAME_NEWS_DESTINATION = "game-news";
 const AI_PRACTICE_DESTINATION = "ai-practice";
+const DC_HOT_WORKFLOW = "scan-dcinside.yml";
+const DC_BACKFILL_WORKFLOW = "scan-dcinside-backfill.yml";
 const FMKOREA_WORKFLOW = "scan-fmkorea.yml";
 const GAME_NEWS_WORKFLOW = "scan-game-news.yml";
 const AI_PRACTICE_WORKFLOW = "scan-ai-practice.yml";
@@ -18,12 +20,12 @@ export const RUN_LIST_PAGE_SIZE = 10;
 export const SCHEDULES = Object.freeze({
   "7,22,37,52 * * * *": Object.freeze({
     kind: "hot",
-    workflow: "scan-dcinside.yml",
+    workflow: DC_HOT_WORKFLOW,
     destinations: Object.freeze([PUBLIC_DESTINATION, FMKOREA_DESTINATION]),
   }),
   "56 */6 * * *": Object.freeze({
     kind: "backfill",
-    workflow: "scan-dcinside-backfill.yml",
+    workflow: DC_BACKFILL_WORKFLOW,
     destinations: Object.freeze([PUBLIC_DESTINATION]),
   }),
   "17 * * * *": Object.freeze({
@@ -41,8 +43,8 @@ export const SCHEDULES = Object.freeze({
 });
 
 const PUBLIC_MANAGED_WORKFLOWS = new Set([
-  "scan-dcinside.yml",
-  "scan-dcinside-backfill.yml",
+  DC_HOT_WORKFLOW,
+  DC_BACKFILL_WORKFLOW,
 ]);
 
 const FMKOREA_MANAGED_WORKFLOWS = new Set([FMKOREA_WORKFLOW]);
@@ -146,6 +148,19 @@ export function decideDispatch({
     (run) =>
       isActiveRun(run) && managedWorkflows.has(workflowFileForRun(run)),
   );
+  // Both public collectors share scan-dcinside with cancel-in-progress
+  // disabled. Let exactly one Hot run wait behind an executing finalizer.
+  // Any other active run (including one pending Hot) retains the old gate.
+  const only = activeManagedRuns.length === 1 ? activeManagedRuns[0] : null;
+  if (
+    schedule.kind === "hot" &&
+    schedule.workflow === DC_HOT_WORKFLOW &&
+    only?.event === "workflow_dispatch" && only.status === "in_progress" &&
+    only.head_branch === ref &&
+    workflowFileForRun(only) === DC_BACKFILL_WORKFLOW
+  ) {
+    return { action: "dispatch", reason: "wait_for_finalizer" };
+  }
   const blockingRuns = schedule.kind === "backfill"
     ? activeManagedRuns.filter(
         (run) => workflowFileForRun(run) === schedule.workflow,
@@ -517,8 +532,8 @@ async function dispatchDestination({
     workflow: schedule.workflow,
     ref,
   };
+  if (decision.reason) result.reason = decision.reason;
   if (decision.action === "replace") {
-    result.reason = decision.reason;
     result.canceledRunIds = canceledRunIds;
     if (forceCanceledRunIds.length > 0) {
       result.forceCanceledRunIds = forceCanceledRunIds;

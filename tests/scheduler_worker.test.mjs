@@ -1121,7 +1121,43 @@ test("a public active run does not suppress an eligible private FM dispatch", as
   );
 });
 
-test("Hot skips while another managed workflow is active", () => {
+test("one DC Hot can wait behind its running finalizer without canceling it", async () => {
+  const cron = "7,22,37,52 * * * *";
+  const finalizer = {
+    id: 205, status: "in_progress", event: "workflow_dispatch", head_branch: "main",
+    created_at: "2026-07-20T00:09:00Z", path: ".github/workflows/scan-dcinside-backfill.yml",
+  };
+  const calls = [];
+  const result = await dispatchScheduledWorkflow({
+    cron, env: ENV, now: () => NOW,
+    fetchImpl: async (url, options) => {
+      calls.push({ url, method: options.method });
+      return options.method === "GET" ? jsonResponse({ workflow_runs: [finalizer] }) : noContentResponse();
+    },
+  });
+  assert.deepEqual(calls.map(row => row.method), ["GET", "POST"]);
+  assert.ok(calls[1].url.endsWith("/workflows/scan-dcinside.yml/dispatches"));
+  assert.equal(result.destinations[0].status, "dispatched");
+  assert.equal(result.destinations[0].reason, "wait_for_finalizer");
+
+  const hot = { ...finalizer, id: 206, path: ".github/workflows/scan-dcinside.yml", status: "pending" };
+  for (const runs of [
+    [finalizer, hot], [hot, finalizer],
+    [finalizer, { ...hot, status: "queued" }],
+    [finalizer, { ...hot, status: "in_progress" }],
+    [finalizer, { ...hot, status: "completed", created_at: "2026-07-20T00:19:00Z" }],
+    [{ ...finalizer, head_branch: "other" }],
+    [{ ...finalizer, status: "queued" }],
+    [{ ...finalizer, status: "waiting" }],
+    [{ ...finalizer, status: "pending" }],
+    [{ ...finalizer, event: "schedule" }],
+    [{ ...finalizer, head_branch: undefined }],
+  ]) {
+    assert.equal(decideDispatch({ runs, schedule: SCHEDULES[cron], ref: "main", nowMs: NOW }).action, "skip");
+  }
+});
+
+test("Hot skips when another active workflow has no confirmed dispatch and branch", () => {
   const schedule = SCHEDULES["7,22,37,52 * * * *"];
   const decision = decideDispatch({
     runs: [
