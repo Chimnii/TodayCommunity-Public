@@ -262,6 +262,45 @@ a {
   font-variant-numeric: tabular-nums;
 }
 
+.summary-clock {
+  white-space: nowrap;
+}
+
+#refresh-list:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  margin: -6px 0;
+  padding: 0;
+  vertical-align: middle;
+  color: var(--color-ink-muted);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+}
+#refresh-list:hover,
+#refresh-list:focus-visible {
+  color: var(--color-ink);
+  background: var(--color-surface-subtle);
+}
+#refresh-list[aria-busy="true"] { opacity: .55; cursor: wait; }
+#refresh-list:not([data-done]) .refresh-check,
+#refresh-list[data-done] .refresh-arrow { display: none; }
+#refresh-list[data-done] { color: var(--color-ink); }
+@media (min-width: 769px) {
+  /* Make room inside the existing masthead without wrapping its last link. */
+  #archive-intro { column-gap: var(--space-4); }
+  #archive-intro .masthead-tools,
+  #archive-intro .archive-summary { column-gap: var(--space-2); }
+  #refresh-list:not([hidden]) { width: 28px; margin-inline-end: -4px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #refresh-list[aria-busy="true"] svg { animation: list-refresh 1s linear infinite; }
+}
+@keyframes list-refresh { to { transform: rotate(360deg); } }
+
 .button {
   min-height: var(--control-height);
   padding: 0 var(--space-3);

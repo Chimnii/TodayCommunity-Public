@@ -52,7 +52,15 @@
         <div class="masthead-tools" data-nosnippet>
           <div class="archive-summary" id="summary" aria-live="polite">
             <span><strong id="summary-total">-</strong>개 저장</span>
-            <span>최근 갱신 <strong id="summary-latest">확인 중</strong></span>
+            <span class="summary-clock">최근 갱신 <strong id="summary-latest">확인 중</strong><button
+                type="button" id="refresh-list" aria-label="현재 목록 새로고침" title="현재 목록 새로고침" hidden>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true">
+                  <path class="refresh-arrow" d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>
+                  <path class="refresh-check" d="m5 12 4 4L19 6"/>
+                </svg>
+              </button>
+              <span id="refresh-note" class="visually-hidden"></span>
+            </span>
           </div>
           <button
             class="button button-secondary"

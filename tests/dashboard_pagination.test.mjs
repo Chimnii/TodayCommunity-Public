@@ -94,6 +94,7 @@ function archiveRequestHarness({ storage, fetchImpl, bootstrap, now = () => 1000
       return {
         setCustomValidity(value) { events.push({ type: "validity", value }); },
         reportValidity() { events.push({ type: "report-validity" }); },
+        setAttribute(name, value) { events.push({ type: "attribute", name, value }); },
       };
     } },
     window: { clearTimeout() {} },
@@ -223,6 +224,49 @@ test("malformed, mismatched and visibility-invalidated bootstrap always uses the
     await h.loadArchive();
     assert.equal(h.calls.length, 1);
     assert.ok(h.events.some(event => event.type === "loading"));
+  }
+});
+
+test("manual refresh rechecks just the visible list and does not start concurrent reads", async () => {
+  let finish;
+  const h = archiveRequestHarness({ bootstrap: publicBootstrap(),
+    fetchImpl: () => new Promise(resolve => { finish = resolve; }) });
+  await h.loadArchive();
+  const pending = h.loadArchive({ refresh: true });
+  await h.loadArchive({ refresh: true });
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].headers["x-tc-refresh"], "1");
+  assert.equal(h.calls[0].cache, "no-store");
+  assert.equal(h.state.dataSource, "refreshing");
+  assert.equal(h.state.archive.posts[0].title, "server-rendered post");
+  assert.equal(h.events.filter(e => e.type === "render").length, 1);
+  assert.ok(!h.events.some(e => e.type === "loading"));
+  finish({ ok: true, json: async () => ({ target: h.state.target, posts: [{title: "new post"}] }) });
+  assert.equal(await pending, true);
+  assert.equal(h.state.archive.posts[0].title, "new post");
+  assert.equal(h.archiveCacheBypassActive(), false);
+  Object.assign(h.state, { target: "favorites" });
+  await h.loadArchive({ refresh: true });
+  assert.equal(h.calls.length, 1);
+});
+
+test("manual refresh keeps exact filters and cursor, and offline fallback respects visibility changes", async () => {
+  const h = archiveRequestHarness({ fetchImpl: async () => ({ ok: true, json: async () =>
+    ({ target: "dcinside-singularity", pagination: { page: 3 }, posts: [] }) }) });
+  Object.assign(h.state, { page: 3, cursor: "bounded", search: "테스트", minComments: 2 });
+  await h.loadArchive();
+  await h.loadArchive({ refresh: true });
+  assert.equal(h.urls.length, 2);
+  assert.equal(h.urls[1], h.urls[0]);
+  assert.ok(h.urls[1].includes("cursor=bounded"));
+  assert.equal(h.calls[1].cache, "no-store");
+  for (const invalidate of [false, true]) {
+    const app = archiveRequestHarness({ bootstrap: publicBootstrap(), fetchImpl: async () => { throw new Error("offline"); } });
+    await app.loadArchive();
+    if (invalidate) app.markArchiveChanged();
+    assert.notEqual(await app.loadArchive({ refresh: true }), true);
+    assert.equal(app.state.dataSource, invalidate ? "unavailable" : "stale");
+    assert.equal(app.state.archive.posts.length, invalidate ? 0 : 1);
   }
 });
 

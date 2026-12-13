@@ -226,6 +226,8 @@ const elements = {
   sourceDescription: document.querySelector("#source-description"),
   summaryTotal: document.querySelector("#summary-total"),
   summaryLatest: document.querySelector("#summary-latest"),
+  refreshList: document.querySelector("#refresh-list"),
+  refreshNote: document.querySelector("#refresh-note"),
   runCount: document.querySelector("#run-count"),
   runsOpen: document.querySelector("#runs-open"),
   runsClose: document.querySelector("#runs-close"),
@@ -470,6 +472,7 @@ let hiddenCountRequest = null;
 let hiddenCountGeneration = 0;
 let archiveBootstrapConsumed = false;
 let archiveBootstrapSnapshot = null;
+let lastLiveUrl = "";
 
 function consumeArchiveBootstrap(bypassCache) {
   if (archiveBootstrapConsumed) return null;
@@ -581,7 +584,8 @@ function markArchiveChanged() {
   } catch { /* Current-tab navigation still bypasses stale responses. */ }
 }
 
-async function loadArchive() {
+async function loadArchive({ refresh = false } = {}) {
+  if (refresh && (state.activeRequest || state.initializingFilters || state.target === FAVORITES_TARGET)) return;
   if (elements.runsDrawer.open) elements.runsDrawer.close();
   runsController?.abort();
   if (state.activeRequest) {
@@ -615,8 +619,17 @@ async function loadArchive() {
   state.activeRequest = controller;
   const rankJump = state.rankJump && state.page > QUICK_PAGE_COUNT && !state.cursor && !filteredArchiveRequest();
   const bypassCache = archiveCacheBypassActive();
-  const bootstrap = consumeArchiveBootstrap(bypassCache);
+  const bootstrap = consumeArchiveBootstrap(bypassCache || refresh);
   if (bootstrap && !bootstrap.fresh) archiveBootstrapSnapshot = bootstrap;
+  // A manual refresh is a read of this exact public view. Preserve the
+  // displayed rows while it runs, without persisting a page or reusing
+  // it after a visibility change, a private visit, or a different query.
+  const keepView = refresh && !bypassCache && !rankJump && state.dataSource === "live" &&
+    lastLiveUrl === buildApiUrl() && state.archive?.target === state.target;
+  if (keepView) {
+    archiveBootstrapSnapshot = { apiUrl: lastLiveUrl, payload: state.archive };
+  }
+  lastLiveUrl = "";
   // A displayed snapshot is not a fresh cache entry: always revalidate it.
   // Drop it on navigation or visibility changes so it cannot show hidden posts
   // or results belonging to a different filter, page, or private archive.
@@ -625,14 +638,17 @@ async function loadArchive() {
   if (snapshot) {
     state.archive = withArchiveCatalog(snapshot.payload);
     state.dataSource = "refreshing";
-    render();
+    // Leave the list in place, including open summaries and feedback.
+    // Rendering an intermediate copy would also reload personal ratings.
+    if (keepView) elements.board.setAttribute("aria-busy", "true");
+    else render();
   } else if (!bootstrap) {
     renderLoadingState();
   }
 
   try {
     const favoritesRevision = state.favoritesRevision;
-    const loaded = bootstrap?.fresh ? bootstrap : await fetchArchivePage(controller, bypassCache);
+    const loaded = bootstrap?.fresh ? bootstrap : await fetchArchivePage(controller, bypassCache || refresh);
     if (!loaded || controller.signal.aborted) return;
     const { payload, cursor } = loaded;
     if (state.cursor !== cursor) {
@@ -676,7 +692,9 @@ async function loadArchive() {
       syncStateToUrl();
     }
 
+    if (state.target !== FAVORITES_TARGET) lastLiveUrl = buildApiUrl();
     render();
+    if (refresh) return true;
   } catch (error) {
     if (error.name === "AbortError" || controller.signal.aborted) {
       return;
@@ -1649,6 +1667,9 @@ function renderSummary(view) {
   }
 
   elements.summaryTotal.textContent = numberFormatter.format(view.totalPosts);
+  if (elements.refreshList) {
+    elements.refreshList.hidden = state.target === FAVORITES_TARGET || state.dataSource === "unavailable";
+  }
   elements.summaryLatest.textContent = formatDateTime(
     summary.latest_seen_at || findLatestSeenAt(state.archive?.posts)
   );
@@ -3318,6 +3339,26 @@ function compareExternalId(left, right) {
 }
 
 function bindEvents() {
+  let refreshTimer;
+  elements.refreshList?.addEventListener("click", async () => {
+    if (state.activeRequest || state.initializingFilters || state.target === FAVORITES_TARGET) return;
+    window.clearTimeout(refreshTimer);
+    elements.refreshList.removeAttribute("data-done");
+    elements.refreshNote.textContent = "";
+    elements.refreshList.setAttribute("aria-busy", "true");
+    try {
+      if (await loadArchive({ refresh: true })) {
+        elements.refreshList.setAttribute("data-done", "");
+        elements.refreshNote.textContent = "현재 목록을 다시 확인했습니다.";
+        refreshTimer = window.setTimeout(() => {
+          elements.refreshList.removeAttribute("data-done");
+          elements.refreshNote.textContent = "";
+        }, 1800);
+      }
+    } finally {
+      elements.refreshList.removeAttribute("aria-busy");
+    }
+  });
   bindReadingControls();
   elements.periodApply?.addEventListener("click", () => applyPeriod(false));
   elements.periodPresets?.addEventListener("click", event => {
