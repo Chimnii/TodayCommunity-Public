@@ -43,6 +43,7 @@ D1_USAGE_MIGRATION_PATH = (
     / "009_d1_usage_optimization.sql"
 )
 D1_USAGE_MIGRATION = D1_USAGE_MIGRATION_PATH.read_text(encoding="utf-8")
+BLOCKED_RUN_MIGRATION = (D1_USAGE_MIGRATION_PATH.parent / "038_blocked_crawl_runs.sql").read_text(encoding="utf-8")
 ZEUS_ARCHIVE_MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
     / "cloudflare"
@@ -98,8 +99,9 @@ POST_TIME_METADATA_DEFINITION = """  created_at_basis TEXT NOT NULL DEFAULT 'sou
   created_at_precision TEXT NOT NULL DEFAULT 'second'
     CHECK (created_at_precision IN ('second', 'minute', 'date')),
 """
-CRAWL_RUN_INDEX_DEFINITIONS = """CREATE INDEX IF NOT EXISTS idx_crawl_runs_source_status_id
-  ON crawl_runs (source_key, status, id DESC);
+CRAWL_RUN_INDEX_DEFINITIONS = """CREATE INDEX IF NOT EXISTS idx_crawl_runs_blocked
+  ON crawl_runs (source_key, status, id DESC)
+  WHERE status = 'blocked';
 
 CREATE INDEX IF NOT EXISTS idx_crawl_runs_source_id
   ON crawl_runs (source_key, id DESC);
@@ -344,7 +346,7 @@ class SchemaPreflightTests(unittest.TestCase):
         )
         self.assertEqual(
             {
-                "idx_crawl_runs_source_status_id": ["source_key", "status", "id"],
+                "idx_crawl_runs_blocked": ["source_key", "status", "id"],
                 "idx_crawl_runs_source_id": ["source_key", "id"],
             },
             report["tables"]["crawl_runs"]["required_indexes"],
@@ -1232,9 +1234,42 @@ class SchemaPreflightTests(unittest.TestCase):
 
         self.assertTrue(validate_schema(client)["valid"])
 
+    def test_blocked_run_migration_preserves_latest_block_and_all_run_history(self) -> None:
+        client = SqliteClient(SCHEMA.replace(CRAWL_RUN_INDEX_DEFINITIONS, "", 1))
+        client.connection.executescript(D1_USAGE_MIGRATION)
+        client.connection.executescript("""
+            INSERT INTO crawl_runs (source_key, run_type, status, started_at)
+            VALUES ('dcinside-singularity','hot','blocked','2026-11-20T10:00:00Z'),
+                   ('dcinside-singularity','hot','blocked','2026-11-20T11:00:00Z'),
+                   ('dcinside-singularity','hot','success','2026-11-20T12:00:00Z');
+        """)
+        all_rows = "SELECT * FROM crawl_runs ORDER BY id"
+        lookup = """SELECT started_at FROM crawl_runs WHERE source_key='dcinside-singularity'
+            AND status='blocked' ORDER BY id DESC LIMIT 1"""
+        before = client.query(all_rows)
+        self.assertEqual(client.query(lookup), [{"started_at": "2026-11-20T11:00:00Z"}])
+        self.assertTrue(validate_schema(client)["valid"])
+        client.connection.executescript(BLOCKED_RUN_MIGRATION.split("DROP INDEX")[0])
+        self.assertTrue(validate_schema(client)["valid"])
+        client.connection.executescript(BLOCKED_RUN_MIGRATION)
+        client.connection.executescript(BLOCKED_RUN_MIGRATION)
+        self.assertTrue(validate_schema(client)["valid"])
+        self.assertEqual(before, client.query(all_rows))
+        self.assertEqual(client.query(lookup), [{"started_at": "2026-11-20T11:00:00Z"}])
+
+    def test_blocked_run_index_must_be_specific_even_during_rollout(self) -> None:
+        for clause in ("", " WHERE status='active'", " WHERE status='BLOCKED'", " WHERE status='blocked' AND id>15"):
+            with self.subTest(clause=clause):
+                client = SqliteClient(SCHEMA.replace(CRAWL_RUN_INDEX_DEFINITIONS, "", 1))
+                client.connection.executescript(D1_USAGE_MIGRATION)
+                client.connection.execute(f"CREATE INDEX idx_crawl_runs_blocked ON crawl_runs(source_key,status,id DESC){clause}")
+                with self.assertRaisesRegex(SchemaValidationError, "idx_crawl_runs_blocked"):
+                    validate_schema(client)
+
     def test_missing_crawl_run_performance_index_fails_preflight(self) -> None:
-        missing_definition = """CREATE INDEX IF NOT EXISTS idx_crawl_runs_source_status_id
-  ON crawl_runs (source_key, status, id DESC);
+        missing_definition = """CREATE INDEX IF NOT EXISTS idx_crawl_runs_blocked
+  ON crawl_runs (source_key, status, id DESC)
+  WHERE status = 'blocked';
 
 """
         self.assertIn(missing_definition, SCHEMA)
@@ -1300,7 +1335,7 @@ class SchemaPreflightTests(unittest.TestCase):
 
         self.assertTrue(
             any(
-                "idx_crawl_runs_source_status_id" in row["detail"]
+                "idx_crawl_runs_blocked" in row["detail"]
                 for row in cooldown_plan
             )
         )

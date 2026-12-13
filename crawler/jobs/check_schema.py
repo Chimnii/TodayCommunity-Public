@@ -143,9 +143,12 @@ REQUIRED_UNIQUE_KEYS: Dict[str, Tuple[Tuple[str, ...], ...]] = {
     ),
 }
 
+BLOCKED_RUN_INDEX = "idx_crawl_runs_blocked"
+LEGACY_RUN_INDEX = "idx_crawl_runs_source_status_id"
+
 REQUIRED_INDEXES: Dict[str, Dict[str, Tuple[str, ...]]] = {
     "crawl_runs": {
-        "idx_crawl_runs_source_status_id": ("source_key", "status", "id"),
+        LEGACY_RUN_INDEX: ("source_key", "status", "id"),
         "idx_crawl_runs_source_id": ("source_key", "id"),
     },
 }
@@ -158,7 +161,8 @@ REQUIRED_PARTIAL_INDEXES: Dict[str, Dict[str, Tuple[str, ...]]] = {
 
 REQUIRED_INDEX_DIRECTIONS: Dict[str, Dict[str, Tuple[str, ...]]] = {
     "crawl_runs": {
-        "idx_crawl_runs_source_status_id": ("ASC", "ASC", "DESC"),
+        LEGACY_RUN_INDEX: ("ASC", "ASC", "DESC"),
+        BLOCKED_RUN_INDEX: ("ASC", "ASC", "DESC"),
         "idx_crawl_runs_source_id": ("ASC", "DESC"),
     },
     "posts": {
@@ -293,7 +297,7 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
         client, present.intersection(REQUIRED_TABLES),
         extended_indexes={name for requirements in (
             REQUIRED_INDEXES, REQUIRED_PARTIAL_INDEXES, REQUIRED_INDEX_VARIANTS
-        ) for indexes in requirements.values() for name in indexes},
+        ) for indexes in requirements.values() for name in indexes} | {BLOCKED_RUN_INDEX},
     )
     # sqlite_schema has no name index: individual lookups each scan the catalog.
     # Read current definitions once per inspection; retain all live PRAGMA checks.
@@ -319,6 +323,10 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
             **REQUIRED_INDEXES.get(table_name, {}),
             **REQUIRED_PARTIAL_INDEXES.get(table_name, {}),
         }
+        # During rollout, validate the replacement before the full index
+        # goes away. A malformed partial index must not hide behind the old one.
+        if table_name == "crawl_runs" and any(row.get("name") == BLOCKED_RUN_INDEX for row in index_rows):
+            fixed_index_columns[BLOCKED_RUN_INDEX] = fixed_index_columns.pop(LEGACY_RUN_INDEX)
         index_variants = REQUIRED_INDEX_VARIANTS.get(table_name, {})
         required_index_columns = {
             **fixed_index_columns,
@@ -392,7 +400,7 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
         for index_name, expected_columns in fixed_index_columns.items():
             actual = required_indexes.get(index_name)
             expected_partial = int(
-                index_name in REQUIRED_PARTIAL_INDEXES.get(table_name, {})
+                index_name in REQUIRED_PARTIAL_INDEXES.get(table_name, {}) or index_name == BLOCKED_RUN_INDEX
             )
             if actual is None:
                 errors.append(
@@ -430,13 +438,11 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
                     f"{_format_key(actual_collations)}"
                 )
                 continue
-            if (
-                expected_partial
-                and actual["predicate"] != REQUIRED_PARTIAL_INDEX_PREDICATE
-            ):
+            expected_status = "blocked" if index_name == BLOCKED_RUN_INDEX else "active"
+            if expected_partial and actual["predicate"] != f"status='{expected_status}'":
                 errors.append(
                     f"table {table_name!r} index {index_name!r} must use "
-                    "WHERE status = 'active'; found "
+                    f"WHERE status = '{expected_status}'; found "
                     f"{_format_index_predicate(actual['predicate'])}"
                 )
 
