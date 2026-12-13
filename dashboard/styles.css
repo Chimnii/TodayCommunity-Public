@@ -2067,11 +2067,6 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
     grid-template-columns: 72px minmax(0, 1fr) 64px 104px var(--favorite-column,);
   }
 
-  body[data-content-kind="article"] .board-head .board-row,
-  body[data-content-kind="article"] .post-row {
-    grid-template-columns: 60px 40px minmax(0, 1fr) 92px 56px var(--favorite-column,);
-  }
-
   body[data-content-kind="mixed"] .board-head .board-row,
   body[data-content-kind="mixed"] .post-row {
     grid-template-columns: 60px 84px minmax(0, 1fr) 56px 92px var(--favorite-column,);

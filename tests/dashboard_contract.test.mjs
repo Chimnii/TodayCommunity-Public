@@ -242,9 +242,9 @@ test("switches article archives to a five-column feedback presentation", () => {
     css,
     /body\[data-content-kind="article"\] \.board-row\s*{[^}]*grid-template-columns:\s*60px 40px minmax\(0, 1fr\) 92px 56px/s
   );
-  assert.equal(
-    (css.match(/grid-template-columns:\s*60px 40px/g) || []).length,
-    3
+  assert.match(
+    css,
+    /body\[data-content-kind="article"\]\[data-auth-state="guest"\] \.board-row\s*{[^}]*grid-template-columns:\s*68px 40px minmax\(0, 1fr\) 92px var\(--favorite-column,?\);/
   );
   assert.match(css, /\.cell-source\s*{[^}]*padding:\s*0 var\(--space-1\)[^}]*font-weight:\s*400/s);
   assert.match(html, /class="board-cell cell-feedback"[^>]*role="columnheader"[^>]*>평가/);
@@ -263,9 +263,11 @@ test("switches article archives to a five-column feedback presentation", () => {
   assert.match(app, /button\.setAttribute\("aria-pressed", "false"\)/);
   assert.match(css, /\.feedback-open-button\s*{[^}]*height:\s*24px/s);
   assert.match(css, /\.feedback-toolbar\s*{[^}]*grid-template-columns:\s*repeat\(5, minmax\(48px, 1fr\)\)/s);
-  assert.match(
+  // A second grid on the tablet header can override the guest rule while
+  // leaving the rows unchanged, shifting the date by an empty rating column.
+  assert.doesNotMatch(
     css,
-    /@media \(max-width:\s*768px\)[\s\S]*body\[data-content-kind="article"\] \.post-row\s*{[^}]*grid-template-columns:\s*60px 40px minmax\(0, 1fr\) 92px 56px/
+    /body\[data-content-kind="article"\] \.board-head \.board-row[^{]*{[^}]*grid-template-columns:[^}]*92px 56px/
   );
   assert.doesNotMatch(css, /\.post-row \.cell-feedback\s*{[^}]*grid-column:\s*1 \/ -1/s);
 });
