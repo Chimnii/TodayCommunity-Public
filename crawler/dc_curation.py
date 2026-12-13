@@ -26,21 +26,18 @@ def _groupable(post):
 
 _STAGE_TITLES = """
     INSERT INTO dc_pending_titles(source_key,block_id,entries)
-    SELECT ?1,CAST(j.value->>'external_post_id' AS INTEGER)/256,
+    SELECT ?1,CAST(b.key AS INTEGER),
            json_group_object(j.value->>'external_post_id',json_array(?2,j.value))
-    FROM json_each(?3) j
-    WHERE NOT EXISTS (
+    FROM json_each(?3) b
+    LEFT JOIN dc_title_receipts r ON r.source_key=?1 AND r.block_id=CAST(b.key AS INTEGER)
+    LEFT JOIN dc_pending_titles p ON p.source_key=?1 AND p.block_id=CAST(b.key AS INTEGER)
+    CROSS JOIN json_each(b.value) j
+    WHERE json_type(r.decisions,'$."' || (CAST(j.value->>'external_post_id' AS INTEGER)%256) || '"') IS NULL
+      AND json_type(p.entries,'$."' || (j.value->>'external_post_id') || '"') IS NULL
+      AND NOT EXISTS (
         SELECT 1 FROM dc_curation_queue q WHERE q.source_key=?1
           AND q.external_post_id=j.value->>'external_post_id'
-    ) AND NOT EXISTS (
-        SELECT 1 FROM dc_title_receipts r WHERE r.source_key=?1
-          AND r.block_id=CAST(j.value->>'external_post_id' AS INTEGER)/256
-          AND json_type(r.decisions,'$."' || (CAST(j.value->>'external_post_id' AS INTEGER)%256) || '"') IS NOT NULL
-    ) AND NOT EXISTS (
-        SELECT 1 FROM dc_pending_titles b WHERE b.source_key=?1
-          AND b.block_id=CAST(j.value->>'external_post_id' AS INTEGER)/256
-          AND json_type(b.entries,'$."' || (j.value->>'external_post_id') || '"') IS NOT NULL
-    ) GROUP BY CAST(j.value->>'external_post_id' AS INTEGER)/256
+    ) GROUP BY CAST(b.key AS INTEGER)
     ON CONFLICT(source_key,block_id) DO UPDATE SET
       entries=json_patch(dc_pending_titles.entries,excluded.entries)
 """
@@ -83,8 +80,14 @@ def stage_observations(client, target, posts, checked_at):
                 WHERE excluded.stage='body' AND dc_curation_queue.stage IN ('title','selected','skipped')
             """, [target.key, checked_at, json.dumps(incoming, ensure_ascii=False, separators=(",", ":"))]))
         if titles:
+            # Read each pending/decision block once, then check all incoming
+            # IDs against the same snapshot inside the INSERT. A concurrent
+            # promotion still wins and can never be returned to title review.
+            groups = {}
+            for key, post in titles.items():
+                groups.setdefault(int(key) // 256, []).append(post)
             statements.append((_STAGE_TITLES, [target.key, checked_at,
-                json.dumps(list(titles.values()), ensure_ascii=False, separators=(",", ":"))]))
+                json.dumps(groups, ensure_ascii=False, separators=(",", ":"))]))
         if len(statements) > 1 and hasattr(client, "batch"):
             client.batch(statements)
         else:

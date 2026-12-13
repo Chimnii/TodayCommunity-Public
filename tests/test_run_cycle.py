@@ -249,6 +249,22 @@ def post(post_id: int, created_at: str, upvotes: int = 5) -> DcinsidePost:
 
 
 class CrawlCycleTests(unittest.TestCase):
+    def test_repeated_title_blocks_keep_their_first_observation(self):
+        from crawler.dc_curation import pending_titles, stage_observations
+        client = SqliteClient()
+        target = get_target("dcinside-singularity")
+        stamp = "2026-12-01T01:00:00Z"
+        posts = [{"external_post_id": str(n), "qualifies_by": "none", "title": str(n)}
+                 for n in (255, 256, 257, 258, 1024)]
+        client.query("INSERT INTO dc_title_receipts VALUES(?,1,?)", [target.key, '{"1":1797110000}'])
+        stage_observations(client, target, posts, stamp)
+        before = client.connection.total_changes
+        stage_observations(client, target, [dict(post, title="changed") for post in posts], stamp)
+        self.assertEqual(client.connection.total_changes, before)
+        rows = pending_titles(client, target.key, stamp, 10)
+        self.assertEqual({r["external_post_id"] for r in rows}, {"255", "256", "258", "1024"})
+        self.assertTrue(all("changed" not in r["payload"] for r in rows))
+
     def test_dc_titles_obey_receipt_without_suppressing_new_qualification(self):
         from crawler.dc_curation import pending_titles, stage_observations
         client = SqliteClient()
