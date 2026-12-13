@@ -103,7 +103,7 @@ test("renders the all target as a mixed five-column archive without feedback", (
   assert.match(css, /body\[data-content-kind="mixed"\] \.cell-source\s*{[^}]*display:\s*block/s);
   assert.match(
     css,
-    /@media \(max-width:\s*520px\)[\s\S]*body\[data-content-kind="mixed"\] \.post-row\s*{[^}]*grid-template-columns:\s*56px minmax\(0, 1fr\) 38px/
+    /@media \(max-width:\s*520px\)[\s\S]*body\[data-content-kind="mixed"\] \.post-row\s*{[^}]*grid-template-columns:\s*52px minmax\(0, 1fr\) 38px/
   );
   assert.match(
     css,
@@ -528,13 +528,26 @@ test("locks desktop rows and responsive column reduction", () => {
   assert.match(css, /\.cell-subject\s*{[^}]*text-overflow:\s*clip[^}]*white-space:\s*nowrap/);
   assert.match(css, /body\[data-content-kind="article"\] \.post-row \.cell-subject\s*{[^}]*text-overflow:\s*ellipsis/);
   assert.match(css, /\.post-row \.cell-subject:empty::before\s*{\s*content:\s*"\\00a0"/);
-  assert.match(css, /@media \(max-width:\s*520px\)[\s\S]*grid-template-columns:\s*72px minmax\(0, 1fr\) 48px/);
+  assert.match(css, /@media \(max-width:\s*520px\)[\s\S]*grid-template-columns:\s*60px minmax\(0, 1fr\) 38px/);
   assert.match(css, /@media \(max-width:\s*520px\)[\s\S]*html\s*{[^}]*font-size:\s*96\.875%/);
   assert.match(css, /@media \(max-width:\s*520px\)[\s\S]*\.board-cell\s*{[^}]*padding:\s*0 5px/);
   assert.doesNotMatch(css, /\.board-cell\s*{[^}]*display:\s*flex/);
   assert.doesNotMatch(css, /\.board-cell\s*{[^}]*height:\s*100%/);
   assert.match(css, /\.board-cell \+ \.board-cell\s*{[\s\S]*border-left:\s*1px solid/);
   assert.doesNotMatch(css, /\.post-subject/);
+});
+
+test("phone titles keep a full one-line link with separate vote and comment counts", () => {
+  assert.doesNotMatch(app, /post-clock|refreshPostTimes/);
+  assert.doesNotMatch(css, /post-clock|\.board-head \.cell-upvotes::after/);
+  assert.match(app, /if \(dateLabel\) dateCell\.title = dateLabel/);
+  assert.match(css, /\.post-row \.cell-title \.post-title-content\s*\{[^}]*min-height:\s*38px/);
+  assert.match(css, /\.board-row \.cell-title\s*\{[^}]*padding-inline:\s*3px/);
+  assert.match(css, /body\[data-content-kind="community"\] \.cell-subject\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(css, /\.post-row \.post-comment-count\s*\{[^}]*margin-left:\s*2px/);
+  assert.match(css, /\.favorite-button\s*\{[^}]*width:\s*28px[^}]*height:\s*32px/);
+  assert.match(css, /--favorite-column:\s*32px/);
+  assert.match(css, /\.post-title-text\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/s);
 });
 
 test("moves comment counts beside ellipsized titles", () => {

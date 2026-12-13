@@ -1,4 +1,4 @@
-import { ARCHIVE_PATHS, TRACKING_QUERY_KEYS, archiveTargetFromUrl, communityPostTime } from "../dashboard/archive-routes.js";
+import { ARCHIVE_PATHS, TRACKING_QUERY_KEYS, archiveTargetFromUrl, communityDateLabel } from "../dashboard/archive-routes.js";
 
 const ORIGIN = "https://todaycommunity.chiment.kr";
 const LEGACY_HOST = "todaycommunity.pages.dev";
@@ -181,11 +181,10 @@ function renderPosts(payload, page) {
       ? `<a class="post-title-content" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"${openingAttribute(post)} title="${escapeHtml(title)}" aria-label="${escapeHtml(article ? `${title}, 원문 열기` : `${title}, 댓글 ${comments}개, 원문 열기`)}">${titleContent}</a>`
       : `<span class="post-title-content">${titleContent}</span>`}${toggle}</span>`;
     const dateLabel = article ? articlePublicationDate(post) : formatDate(post.created_at, date).replaceAll("-", ".");
-    const stamp = !article && communityPostTime(post);
+    const dateTitle = !article && communityDateLabel(post);
     const votes = page.kind === "mixed" && article ? "-" : number.format(count(post.upvotes));
-    const time = stamp ? `<time class="post-clock" datetime="${stamp.iso}" aria-label="${escapeHtml(stamp.label)}">${stamp.compact}</time>` : "";
-    const upvoteCell = `<span class="board-cell cell-upvotes numeric-cell" role="cell">${escapeHtml(votes)}${time}</span>`;
-    const dateCell = `<span class="board-cell cell-date numeric-cell" role="cell"${stamp ? ` title="${escapeHtml(stamp.label)}"` : ""}>${escapeHtml(dateLabel)}</span>`;
+    const upvoteCell = cell(votes, "cell-upvotes numeric-cell");
+    const dateCell = `<span class="board-cell cell-date numeric-cell" role="cell"${dateTitle ? ` title="${escapeHtml(dateTitle)}"` : ""}>${escapeHtml(dateLabel)}</span>`;
     return `<article class="board-row post-row" role="row">${cell(post.external_post_id || "-", "cell-number numeric-cell")}${page.kind === "mixed" ? sourceCell + subjectCell : subjectCell + sourceCell}${titleCell}${upvoteCell}${dateCell}${cell("", "cell-feedback")}${cell("", "cell-favorite")}</article>${hasSummary ? renderAiSummary(post, summaryId, url) : ""}`;
   }).join("");
 }

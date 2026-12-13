@@ -30,9 +30,8 @@ export function koreanArchiveDate(timestamp) {
   return year >= 1000 && year <= 9999 ? local.toISOString().slice(0, 10) : "";
 }
 
-// Community listings have no date column on phones. Only show a clock
-// reading when the source actually supplied a time of day.
-export function communityPostTime(post, today = koreanArchiveDate(Date.now())) {
+// The community date column can show the original local time on hover.
+export function communityDateLabel(post) {
   if (post.created_at_basis !== "source" || typeof post.created_at !== "string") return null;
   const isDate = /^\d{4}-\d{2}-\d{2}$/.test(post.created_at);
   if (!isDate && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/.test(post.created_at)) return null;
@@ -42,11 +41,7 @@ export function communityPostTime(post, today = koreanArchiveDate(Date.now())) {
   const knownTime = !isDate && post.created_at_precision !== "date";
   const clock = knownTime ? new Date(timestamp + KST_OFFSET).toISOString().slice(11, 16) : "";
   const label = clock ? `${day} ${clock} (한국시간)` : day;
-  return {
-    iso: clock ? `${day}T${clock}+09:00` : day,
-    label: `작성일 ${label}`,
-    compact: clock && day === today ? clock : day.slice(5).replace("-", "."),
-  };
+  return `작성일 ${label}`;
 }
 
 // Both dates are inclusive Korean calendar days. Compare UTC prefixes so

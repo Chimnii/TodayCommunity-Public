@@ -1258,10 +1258,6 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
   color: var(--color-ink);
 }
 
-.post-clock {
-  display: none;
-}
-
 .feedback-open-button {
   min-width: 38px;
   height: 24px;
@@ -2193,7 +2189,7 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
   }
 
   .board-row {
-    grid-template-columns: 72px minmax(0, 1fr) 48px var(--favorite-column,);
+    grid-template-columns: 60px minmax(0, 1fr) 38px var(--favorite-column,);
   }
 
   body[data-content-kind="article"] .board-head .board-row,
@@ -2203,7 +2199,7 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
 
   body[data-content-kind="mixed"] .board-head .board-row,
   body[data-content-kind="mixed"] .post-row {
-    grid-template-columns: 56px minmax(0, 1fr) 38px var(--favorite-column,);
+    grid-template-columns: 52px minmax(0, 1fr) 38px var(--favorite-column,);
   }
 
   body[data-content-kind="mixed"] .cell-subject {
@@ -2328,31 +2324,27 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
     display: inline;
   }
 
-  .board-head .cell-upvotes {
+  /* Give compact titles the space between the fixed labels and counts.
+     Keep touch targets and the full comment count outside the ellipsis. */
+  .board-row .cell-title { padding-inline: 3px; }
+  body[data-content-kind="community"] .cell-subject {
+    padding-inline: 1px;
+    letter-spacing: -0.02em;
+    text-overflow: ellipsis;
+  }
+  body[data-content-kind="mixed"] .cell-source { padding-inline: 2px; }
+  .board-row .cell-upvotes {
+    padding-inline: 1px;
     font-size: var(--text-xs);
-    line-height: 1.25;
-    padding-inline: 1px;
-  }
-
-  .board-head .cell-upvotes::after {
-    display: block;
-    content: "작성";
-    font-size: 0.6875rem;
-    font-weight: 400;
-  }
-
-  .post-row .cell-upvotes:has(.post-clock) {
-    padding-inline: 1px;
-    line-height: 1.3;
-  }
-
-  .post-clock {
-    display: block;
-    margin-top: 2px;
-    color: var(--color-ink-muted);
-    font-size: 0.6875rem;
     white-space: nowrap;
   }
+  .post-row .cell-upvotes {
+    font-family: var(--font-sans);
+    letter-spacing: -0.02em;
+  }
+  .post-row .post-comment-count { margin-left: 2px; }
+  body[data-auth-state="authenticated"] .board-row { --favorite-column: 32px; }
+  body[data-archive-key="game-news"] .cell-feedback { padding-inline: 2px; }
 
   .board-footer {
     position: relative;
@@ -2582,7 +2574,7 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
 @media (max-width: 520px) {
   /* Narrow game rows stack topic and source. The date is in the summary. */
   body[data-archive-key="game-news"][data-content-kind="article"] .board-row {
-    grid-template-columns: 54px minmax(0, 1fr) 48px var(--favorite-column,);
+    grid-template-columns: 54px minmax(0, 1fr) 44px var(--favorite-column,);
     grid-template-rows: 1fr 1fr;
   }
   body[data-archive-key="game-news"][data-content-kind="article"][data-auth-state="guest"] .board-row {
@@ -2605,15 +2597,10 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
   body[data-archive-key="game-news"] .cell-title-with-summary { gap: var(--space-1); }
   .post-row .cell-title .post-title-content { min-height: 38px; vertical-align: middle; }
   .post-row .post-title-content:focus-visible { outline-offset: -2px; }
-  .post-row .post-title-text {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    white-space: normal;
+  .post-row .post-title-content[data-reading]::before { margin-right: 2px; }
+  .post-row .cell-title-with-summary:has(.ai-summary-toggle[aria-expanded="true"]) .post-title-text {
     word-break: keep-all;
     line-height: 1.35;
-    overflow-wrap: anywhere;
   }
 }
 
@@ -2629,8 +2616,6 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
   padding-block: var(--space-1);
   white-space: normal;
   overflow-wrap: anywhere;
-  -webkit-line-clamp: unset;
-  line-clamp: none;
 }
 
 .post-row .cell-title-with-summary:has(.ai-summary-toggle[aria-expanded="true"]) {
