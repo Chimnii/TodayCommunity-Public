@@ -825,6 +825,9 @@ def main() -> None:
     usage = d1_usage_summary(client)
     if usage is not None:
         report["d1_usage"] = usage
+        if not args.deep_data_audit:
+            from crawler.operations import pass_schema_cost
+            pass_schema_cost("crawler", usage)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

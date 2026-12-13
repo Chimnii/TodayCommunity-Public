@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from datetime import datetime, timezone
 
 from crawler.collection_health import AI_SOURCES, NORMAL_BUDGET_ERRORS, content_hold, result_health
@@ -209,12 +211,49 @@ def _state(result, lane, timestamp):
     return state
 
 
-def statements(lane, result, usage, size_bytes, now, *, history=None):
+def _row_counts(summary):
+    if not isinstance(summary, dict):
+        return (0, 0)
+    read, written = summary.get('rows_read'), summary.get('rows_written')
+    if type(read) is not int or type(written) is not int or not (
+            0 <= read <= 5_000_000 and 0 <= written <= 100_000):
+        return (0, 0)
+    return read, written
+
+
+def pass_schema_cost(group, summary):
+    """Carry just two counters into the next Actions step of this job."""
+    path = os.environ.get('GITHUB_ENV')
+    if not path or os.environ.get('GITHUB_ACTIONS') != 'true' or group not in ('crawler', 'game'):
+        return
+    read, written = _row_counts(summary)
+    try:
+        with open(path, 'a', encoding='utf-8') as stream:
+            stream.write(f'TC_D1_SCHEMA_ROWS={group},{read},{written}\n')
+    except OSError:
+        # A reporting problem cannot change the outcome of the schema check.
+        import sys
+        print('Schema cost sample unavailable', file=sys.stderr)
+
+
+def _schema_cost(lane):
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        # Community topics run in another step of the game job. Never
+        # charge them for the game preflight a second time.
+        group = {'dc': 'crawler', 'finalize': 'crawler', 'fm': 'crawler', 'game': 'game'}.get(lane)
+        match = re.fullmatch(r'(crawler|game),([0-9]{1,7}),([0-9]{1,6})', os.getenv('TC_D1_SCHEMA_ROWS', ''))
+        if match and match[1] == group:
+            return _row_counts({'rows_read': int(match[2]), 'rows_written': int(match[3])})
+    return (0, 0)
+
+
+def statements(lane, result, usage, size_bytes, now, *, history=None, schema_rows=(0, 0)):
     if lane not in (*_SOURCES, 'finalize', 'topics'):
         raise ValueError('Unknown operations lane')
     hour = int(now.timestamp()) // 3600
     stamp = now.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     cost_path = f'$._usage.{lane}.d{(hour // 24) % 8}'
+    rank = result.get('archive_rank_maintenance') if lane in ('dc', 'finalize', 'fm', 'game', 'ai') else None
     if lane == 'topics':
         # Same hourly workflow, distinct D1 client. Only patch the topics
         # event. This step must never overwrite the news collector's health.
@@ -224,7 +263,11 @@ def statements(lane, result, usage, size_bytes, now, *, history=None):
         state = {'topics': {'at': stamp, 'status': status, clock: stamp}}
     else:
         state = _state(result, lane, stamp)
-    read, written = usage['rows_read'], usage['rows_written']
+    # The schema step and the short-timeout rank worker have independent
+    # clients. The runner's own result.d1_usage is already in usage.
+    rank_read, rank_written = _row_counts(rank.get('d1_usage') if isinstance(rank, dict) else None)
+    read = usage['rows_read'] + schema_rows[0] + rank_read
+    written = usage['rows_written'] + schema_rows[1] + rank_written
     if (lane == 'ai' and isinstance(history, dict)
             and history.get('status') in ('success', 'failure', 'partial', 'deferred')):
         event = {'status': history['status'], 'at': stamp, 'reports': None}
@@ -257,7 +300,7 @@ def record_run(client, result, lane, *, history=None):
         usage = client.usage_summary()
         if usage['statement_count'] and not client.budget_status().get('stop_reason'):
             client.batch(statements(lane, result, usage, client.last_size_after, datetime.now(timezone.utc),
-                                    history=history),
+                                    history=history, schema_rows=_schema_cost(lane)),
                          label='operations')
     except Exception:
         import sys

@@ -3,14 +3,16 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sqlite3
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from crawler.d1 import D1Client
-from crawler.operations import record_account, record_run, statements
+from crawler.operations import _schema_cost, pass_schema_cost, record_account, record_run, statements
 
 ROOT = Path(__file__).resolve().parents[1]
 START = datetime(2026, 12, 12, 23, 50, tzinfo=timezone.utc)
@@ -102,6 +104,63 @@ class OperationsTest(unittest.TestCase):
         self.assertNotIn('sensitive', str(state))
         self.add(5)
         self.assertEqual(self.state('game')['inven']['status'], 'success')
+
+    def test_separate_clients_in_job_add_once_to_both_hour_and_day(self):
+        # Based on a quiet FM run followed by a tail repack.
+        schema = dict(rows_read=174, rows_written=0, labels={'unused': 'private metadata'})
+        usage = dict(rows_read=425, rows_written=57, statement_count=10)
+        result = dict(status='completed', d1_usage=usage, archive_rank_maintenance={
+            'status': 'repacked', 'd1_usage': dict(rows_read=2816, rows_written=8, other='PRIVATE')})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'github-env'
+            with patch.dict(os.environ, {'GITHUB_ENV': str(path), 'GITHUB_ACTIONS': 'true'}):
+                pass_schema_cost('crawler', schema)
+                line = path.read_text(encoding='utf-8')
+                self.assertEqual(line, 'TC_D1_SCHEMA_ROWS=crawler,174,0\n')
+                os.environ['TC_D1_SCHEMA_ROWS'] = line.strip().split('=', 1)[1]
+                for lane in ('dc', 'fm', 'finalize'):
+                    self.assertEqual(_schema_cost(lane), (174, 0))
+                for lane in ('ai', 'topics', 'game', 'curation'):
+                    self.assertEqual(_schema_cost(lane), (0, 0))
+                with patch.object(self.client, 'usage_summary', return_value=usage), patch.object(
+                        self.client, 'batch') as batch:
+                    record_run(self.client, result, 'fm')
+                batch.assert_called_once()
+                sql_pairs = batch.call_args.args[0]
+                self.assertEqual(len(sql_pairs), 2)
+                for sql, args in sql_pairs:
+                    self.db.execute(sql, args)
+        state = self.state('fm')
+        self.assertEqual(list(state['_usage']['fm'].values())[0][1:], [3415, 65, 1])
+        self.assertNotIn('PRIVATE', json.dumps(state))
+        self.assertEqual(self.db.execute('SELECT rows_read,rows_written,runs FROM operations_hourly').fetchone(),
+                         (3415, 65, 1))
+
+    def test_job_usage_rejects_bad_or_unrelated_counters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'actions-env'
+            with patch.dict(os.environ, {'GITHUB_ENV': str(path), 'GITHUB_ACTIONS': 'false',
+                                         'TC_D1_SCHEMA_ROWS': 'game,20,2'}):
+                pass_schema_cost('game', dict(rows_read=20, rows_written=2))
+                self.assertFalse(path.exists())
+                self.assertEqual(_schema_cost('game'), (0, 0))
+                os.environ['GITHUB_ACTIONS'] = 'true'
+                pass_schema_cost('game', dict(rows_read=20, rows_written=2))
+                self.assertEqual(path.read_text().strip(), 'TC_D1_SCHEMA_ROWS=game,20,2')
+                self.assertEqual(_schema_cost('game'), (20, 2))
+                self.assertEqual(_schema_cost('topics'), (0, 0))
+                for value in ('game,30,1\nEXTRA=1', 'broken', 'game,-1,5', 'game,99,100001', 'game,1,'):
+                    os.environ['TC_D1_SCHEMA_ROWS'] = value
+                    self.assertEqual(_schema_cost('game'), (0, 0))
+                os.environ['GITHUB_ENV'] = directory
+                with contextlib.redirect_stderr(io.StringIO()):
+                    pass_schema_cost('game', dict(rows_read=20, rows_written=2))
+        for rank in (None, 'PRIVATE', {'d1_usage': {'rows_read': True, 'rows_written': 1}}):
+            self.add(0, 'game', {'status': 'completed', 'archive_rank_maintenance': rank})
+        self.add(0, 'topics', {'status': 'completed', 'archive_rank_maintenance': {
+            'd1_usage': {'rows_read': 99, 'rows_written': 11}}})
+        self.assertEqual(self.db.execute('SELECT rows_read,rows_written,runs FROM operations_hourly').fetchone(),
+                         (892, 84, 4))
 
     def test_daily_cost_rotation_tracks_late_clients_without_rewinding_health(self):
         self.add(5)
