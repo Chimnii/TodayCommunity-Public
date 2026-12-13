@@ -446,15 +446,23 @@ class CoverageAbsenceRepository:
         normalized_source_key = str(source_key).strip()
         if not normalized_source_key:
             raise ValueError("Coverage absence lookup requires a source key.")
-        normalized_post_ids = tuple(
-            dict.fromkeys(validate_numeric_post_id(post_id) for post_id in post_ids)
-        )
+        normalized_post_ids = sorted({validate_numeric_post_id(value) for value in post_ids})
         if not normalized_post_ids:
             return []
         matched: list[CoverageAbsence] = []
         for offset in range(0, len(normalized_post_ids), ABSENCE_IDS_PER_QUERY):
             chunk = normalized_post_ids[offset : offset + ABSENCE_IDS_PER_QUERY]
-            placeholders = ", ".join("?" for _ in chunk)
+            # Fresh list pages have dense integer IDs and almost never match
+            # old absences. Avoid one billed seek for each ID on these pages.
+            # Bound the span, then intersect the result with actual sightings.
+            wanted = set(chunk)
+            if len(chunk) >= 8 and chunk[-1] - chunk[0] < 2 * len(chunk):
+                predicate = "post_id BETWEEN ? AND ? AND typeof(post_id) = 'integer'"
+                values = [chunk[0], chunk[-1]]
+            else:
+                placeholders = ", ".join("?" for _ in chunk)
+                predicate = f"post_id IN ({placeholders})"
+                values = chunk
             rows = _coverage_query(
                 self.client,
                 f"""
@@ -470,12 +478,14 @@ class CoverageAbsenceRepository:
                   updated_at
                 FROM coverage_absences
                 WHERE source_key = ?
-                  AND post_id IN ({placeholders})
+                  AND {predicate}
                 ORDER BY post_id ASC
                 """,
-                [normalized_source_key, *chunk],
+                [normalized_source_key, *values],
             )
-            matched.extend(CoverageAbsence.from_row(row) for row in rows)
+            for row in rows:
+                if validate_numeric_post_id(row.get("post_id")) in wanted:
+                    matched.append(CoverageAbsence.from_row(row))
         return sorted(matched, key=lambda item: item.post_id)
 
     def record(self, absence: CoverageAbsence) -> CoverageAbsence:

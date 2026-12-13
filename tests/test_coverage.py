@@ -337,6 +337,36 @@ class CoverageRepositoryTests(unittest.TestCase):
 
         self.assertEqual([item.post_id for item in loaded], [201, 205])
         self.assertEqual(self.client.operations, ["SELECT", "SELECT"])
+        self.assertEqual(self.client.parameter_counts, [3, 3])
+
+    def test_dense_absence_seek_never_returns_unobserved_ids(self) -> None:
+        for key in (190, 201, 205, 210):
+            self.absence_repository.record(absence(
+                post_id=key, newer_boundary_post_id=key + 1, older_boundary_post_id=key - 1
+            ))
+        self.client.parameter_counts.clear()
+        dense = [209, "0205", 204, 200, 199, 203, 202, 205, 198]
+        loaded = self.absence_repository.load_matching(SOURCE_KEY, dense)
+        self.assertEqual([item.post_id for item in loaded], [205])
+        self.assertEqual(self.client.parameter_counts, [3])
+        self.assertEqual([a.post_id for a in self.absence_repository.load(SOURCE_KEY)],
+                         [190, 201, 205, 210])
+
+        # SQLite column affinity alone cannot keep malformed fractional
+        # numbers out of a numeric range. They are never observations.
+        self.connection.execute(
+            "UPDATE coverage_absences SET post_id=201.5 WHERE source_key=? AND post_id=201",
+            (SOURCE_KEY,)
+        )
+        loaded = self.absence_repository.load_matching(SOURCE_KEY, dense)
+        self.assertEqual([item.post_id for item in loaded], [205])
+
+    def test_sparse_absence_seeks_keep_the_parameter_bound(self) -> None:
+        self.absence_repository.record(absence(post_id=201))
+        self.client.parameter_counts.clear()
+        ids = [201 + n * 10000 for n in range(101)]
+        found = self.absence_repository.load_matching(SOURCE_KEY, reversed(ids))
+        self.assertEqual([a.post_id for a in found], [201])
         self.assertEqual(self.client.parameter_counts, [100, 3])
 
     def test_absence_schema_checks_reject_invalid_direct_writes(self) -> None:
