@@ -152,7 +152,8 @@ function openingAttribute(post) {
 function renderAiSummary(post, id, url) {
   const summary = escapeHtml(String(post.summary || "").replace(/\s+/g, " ").trim());
   const original = post.archive_key === "ai-practice" && post.original_title ? `<dl class="ai-summary-metadata"><dt>${post.evidence_level === "introduction" ? "소개 원제" : "원제"}</dt><dd>${escapeHtml(post.original_title)}</dd></dl>` : "";
-  return `<div class="ai-summary-row" role="row" id="${id}" hidden><div class="ai-summary-content" role="cell" aria-labelledby="${id}-toggle"><p class="ai-summary-text">${summary}</p>${original}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"${openingAttribute(post)}>원문 읽기 ↗</a>` : ""}</div></div>`;
+  const published = `<span class="article-summary-date">발행일 ${escapeHtml(articlePublicationDate(post))}</span>`;
+  return `<div class="ai-summary-row" role="row" id="${id}" hidden><div class="ai-summary-content" role="cell" aria-labelledby="${id}-toggle"><p class="ai-summary-text">${summary}</p>${original}${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"${openingAttribute(post)}>원문 읽기 ↗</a>` : ""}${published}</div></div>`;
 }
 
 function renderPosts(payload, page) {

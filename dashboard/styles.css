@@ -1143,6 +1143,7 @@ body[data-auth-state="authenticated"] .cell-favorite {
 }
 
 .ai-summary-row[hidden] { display: none; }
+.article-summary-date { display: none; }
 
 .ai-summary-content {
   padding: var(--space-3) var(--space-4);
@@ -2200,6 +2201,14 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
 
   .cell-date {
     display: none;
+  }
+
+  .article-summary-date {
+    display: inline-block;
+    margin-inline-start: var(--space-4);
+    font-size: var(--text-xs);
+    color: var(--color-ink-muted);
+    white-space: nowrap;
   }
 
   .board-cell {

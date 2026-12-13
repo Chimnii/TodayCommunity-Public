@@ -87,6 +87,7 @@ export default {
         ]
       };
       if (request.headers.has("x-test-ai-literal-markup")) Object.assign(payload.posts[0], ${JSON.stringify(literalAiPost)});
+      if (request.headers.has("x-test-source-clock")) payload.posts[0].created_at_basis = "source";
       const headers = {"content-type": "application/json"};
       if (!request.headers.has("x-test-legacy-cache")) headers["x-tc-expires-at"] = String(Date.now() + 4000);
       if (request.headers.has("x-test-live")) {
@@ -466,6 +467,15 @@ test("new game briefs use escaped text and no extra fetches on game and mixed pa
     assert.equal((html.match(/class="ai-summary-toggle"/g) || []).length, 1);
     assert.match(html, /class="ai-summary-text">소개에 따르면 업무를 자동화했다\. &lt;img/);
     assert.doesNotMatch(html, /class="ai-summary-metadata"|<img src=x/);
+    assert.match(html, /class="article-summary-date">발행일 -<\/span>/);
+  }
+});
+
+test("mobile summaries share the verified date and Korean rollover of the date column", async () => {
+  for (const path of ["/game-news", "/ai-practice", "/all"]) {
+    const { html } = await page(path, { "x-test-source-clock": "1" });
+    assert.match(html, /class="article-summary-date">발행일 26\.10\.19<\/span>/);
+    assert.match(html, /class="board-cell cell-date numeric-cell" role="cell">26\.10\.19<\/span>/);
   }
 });
 
@@ -480,6 +490,7 @@ test("AI practices expose escaped summaries and distinguish an unknown publicati
   assert.match(html, /aria-controls="ai-summary-ssr-1"/);
   assert.match(html, /class="ai-summary-row" role="row" id="ai-summary-ssr-1" hidden/);
   assert.match(html, /<dt>소개 원제<\/dt>/);
+  assert.match(html, /class="article-summary-date">발행일 -<\/span>/);
   assert.match(html, /<p class="ai-summary-text">/);
   assert.doesNotMatch(html, /<ul class="ai-summary-text">/);
   assert.match(html, /class="board-cell cell-date numeric-cell" role="cell">-<\/span>/);

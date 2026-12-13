@@ -130,6 +130,7 @@ test("AI summary toggle has an independent original link and keyboard-native but
   assert.equal(panel.hidden, true);
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.match(textOf(panel), /Operating a weekly assistant/);
+  assert.match(textOf(panel), /발행일 26\.11\.04/);
   assert.equal(panel.children[0].children[0].tagName, "P");
   assert.equal(panel.children[0].children[0].textContent, sample.summary.replace(/\s+/g, " ").trim());
   assert.doesNotMatch(textOf(panel), /처음 수집|본문 확인|확인 범위|자료 유형|말머리|출처/);
@@ -173,6 +174,8 @@ test("stored summary and original title are literal text; introduction and unkno
       h.state.target = target;
       h.renderPosts([{ ...post, archive_key }]);
       assert.equal(h.elements.posts.children[0].children.find(cell => cell.className.includes("cell-date")).textContent, "-");
+      assert.match(textOf(h.elements.posts.children[1]), /발행일 -/);
+      assert.doesNotMatch(textOf(h.elements.posts.children[1]), /26\.11\.05/);
     }
   }
   assert.equal(h.getArticleSourceLabel(sample), "Hermes");

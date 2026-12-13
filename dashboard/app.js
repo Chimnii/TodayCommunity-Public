@@ -2747,6 +2747,10 @@ function createAiPracticeSummary(post, summaryId) {
     if (Number.isSafeInteger(post.post_id) && post.post_id > 0) link.dataset.openPost = String(post.post_id);
     cell.append(link);
   }
+  const published = document.createElement("span");
+  published.className = "article-summary-date";
+  published.textContent = `발행일 ${articlePublicationDate(post)}`;
+  cell.append(published);
   row.append(cell);
   return row;
 }
