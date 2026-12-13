@@ -1,4 +1,4 @@
-import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archivePeriod, archiveTargetFromUrl, koreanArchiveDate } from "./archive-routes.js";
+import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archivePeriod, archiveTargetFromUrl, communityPostTime, koreanArchiveDate } from "./archive-routes.js";
 import { browserStore, introPreference, readingHistory } from "./reading.js";
 
 const ORIGIN = "https://todaycommunity.chiment.kr";
@@ -395,8 +395,25 @@ function bindReadingControls() {
   window.addEventListener("storage", event => {
     if (reading.sync(event.key)) refreshReadingStatus();
   });
+  let midnight;
+  function refreshPostTimes() {
+    window.clearTimeout(midnight);
+    if (document.hidden) return;
+    const now = Date.now();
+    const today = koreanArchiveDate(now);
+    for (const time of elements.posts.querySelectorAll("time.post-clock")) {
+      const stamp = time.dateTime;
+      time.textContent = stamp.length > 10 && stamp.startsWith(today)
+        ? stamp.slice(11, 16) : stamp.slice(5, 10).replace("-", ".");
+    }
+    const tomorrow = Date.parse(today + "T00:00:00+09:00") + 86_400_000;
+    midnight = window.setTimeout(refreshPostTimes, tomorrow - now + 100);
+  }
+  refreshPostTimes();
+  document.addEventListener("visibilitychange", refreshPostTimes);
   window.addEventListener("pageshow", event => {
     if (event.persisted) {
+      refreshPostTimes();
       reading.sync(null);
       refreshReadingStatus();
       expand(introPreference(store));
@@ -1934,6 +1951,7 @@ function renderPosts(posts) {
   reserveBoardRows(posts.length);
 
   let summaryIndex = 0;
+  const today = koreanArchiveDate(Date.now());
   for (const post of posts) {
     const row = document.createElement("article");
     row.className = "board-row post-row";
@@ -1958,6 +1976,16 @@ function renderPosts(posts) {
       isArticlePost(post) ? articlePublicationDate(post) : formatPostDate(post.created_at),
       "cell-date numeric-cell"
     );
+    const stamp = !isArticlePost(post) && communityPostTime(post, today);
+    if (stamp) {
+      const time = document.createElement("time");
+      time.className = "post-clock";
+      time.dateTime = stamp.iso;
+      time.setAttribute("aria-label", stamp.label);
+      time.textContent = stamp.compact;
+      upvotesCell.append(time);
+      dateCell.title = stamp.label;
+    }
     const feedbackCell = createFeedbackCell(post);
     row.append(
       ...(isMixedArchive()

@@ -1202,6 +1202,10 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
   color: var(--color-ink);
 }
 
+.post-clock {
+  display: none;
+}
+
 .feedback-open-button {
   min-width: 38px;
   height: 24px;
@@ -2243,6 +2247,28 @@ body[data-archive-key="ai-practice"][data-content-kind="article"] .cell-feedback
 
   .board-head .cell-upvotes {
     font-size: var(--text-xs);
+    line-height: 1.25;
+    padding-inline: 1px;
+  }
+
+  .board-head .cell-upvotes::after {
+    display: block;
+    content: "작성";
+    font-size: 0.6875rem;
+    font-weight: 400;
+  }
+
+  .post-row .cell-upvotes:has(.post-clock) {
+    padding-inline: 1px;
+    line-height: 1.3;
+  }
+
+  .post-clock {
+    display: block;
+    margin-top: 2px;
+    color: var(--color-ink-muted);
+    font-size: 0.6875rem;
+    white-space: nowrap;
   }
 
   .board-footer {

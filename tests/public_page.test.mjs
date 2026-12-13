@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { publicPageState } from "../functions/_public-page.js";
+import { communityPostTime } from "../dashboard/archive-routes.js";
 import { onRequestGet as loadArchive } from "../functions/api/archive.js";
 
 const pageSource = await readFile(new URL("../functions/_public-page.js", import.meta.url), "utf8");
@@ -471,10 +472,29 @@ test("new game briefs use escaped text and no extra fetches on game and mixed pa
   }
 });
 
+test("community rows carry Korean source time on phones and never invent unknown times", async () => {
+  const post = { created_at_basis: "source", created_at: "2026-12-31T15:02:48Z" };
+  assert.deepEqual(communityPostTime(post, "2027-01-01"), {
+    iso: "2027-01-01T00:02+09:00", label: "작성일 2027-01-01 00:02 (한국시간)", compact: "00:02",
+  });
+  assert.equal(communityPostTime(post, "2027-01-02").compact, "01.01");
+  assert.equal(communityPostTime({ ...post, created_at_precision: "date" }, "2027-01-01").compact, "01.01");
+  assert.equal(communityPostTime({ ...post, created_at: "2026-12-13" }, "2026-12-13").compact, "12.13");
+  assert.equal(communityPostTime({ ...post, created_at: "2026-12-13T08:12:57" }), null);
+  assert.equal(communityPostTime({ ...post, created_at: "invalid" }), null);
+  assert.equal(communityPostTime({ ...post, created_at_basis: "first_seen" }), null);
+  for (const path of ["/", "/agent-stack", "/munich"]) {
+    const { html } = await page(path, { "x-test-source-clock": "1" });
+    assert.match(html, /<time class="post-clock" datetime="2026-10-19T07:00\+09:00" aria-label="작성일 2026-10-19 07:00 \(한국시간\)">/);
+    assert.doesNotMatch((await page(path)).html, /class="post-clock"/);
+  }
+});
+
 test("mobile summaries share the verified date and Korean rollover of the date column", async () => {
   for (const path of ["/game-news", "/ai-practice", "/all"]) {
     const { html } = await page(path, { "x-test-source-clock": "1" });
     assert.match(html, /class="article-summary-date">발행일 26\.10\.19<\/span>/);
+    assert.doesNotMatch(html, /class="post-clock"/);
     assert.match(html, /class="board-cell cell-date numeric-cell" role="cell">26\.10\.19<\/span>/);
   }
 });
