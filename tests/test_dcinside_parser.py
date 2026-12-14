@@ -111,6 +111,19 @@ LIVE_INTERVIEW_ROW = """
 """
 
 
+SITE_NOTICE_ROW = """
+<tr class="ub-content">
+  <td class="gall_num">-</td>
+  <td class="gall_subject"><b>공지</b></td>
+  <td class="gall_tit ub-word">
+    <a href="http://gall.dcinside.com/know/321">
+      <em class="icon_img icon_notice"></em><b>사이트 안내</b>
+    </a>
+  </td>
+</tr>
+"""
+
+
 LIVE_AD_ROW = """
 <tr class="ub-content " data-no="" data-type="">
   <td class="gall_num">-</td>
@@ -895,6 +908,69 @@ class DcinsideRowIntegrityTests(unittest.TestCase):
         self.assertEqual(parser.diagnostics.errors, [])
         self.assertFalse(parser.diagnostics.is_collection_safe)
         self.assertFalse(parser.diagnostics.is_coverage_safe)
+
+    def test_site_notice_cannot_supply_post_or_ordering_evidence(self) -> None:
+        notice_only = self.parse_row(SITE_NOTICE_ROW)
+        self.assertFalse(notice_only.posts)
+        self.assertFalse(notice_only.diagnostics.is_collection_safe)
+        self.assertFalse(notice_only.diagnostics.is_coverage_safe)
+        for board in ("thesingularity", "ai_utilize"):
+            with self.subTest(board=board):
+                parser = DcinsideListParser(BASE_URL.replace("thesingularity", board), now=FIXED_NOW)
+                html = SITE_NOTICE_ROW + regular_row("105") + regular_row("104")
+                parser.feed(html.replace("thesingularity", board))
+                parser.close()
+                self.assertEqual([p.external_post_id for p in parser.posts], ["105", "104"])
+                self.assertEqual(parser.diagnostics.non_numeric_rows, 1)
+                self.assertTrue(parser.diagnostics.is_coverage_safe)
+        for posts in (
+            regular_row("105") + regular_row("109"),
+            regular_row("105") + regular_row("104", upvotes="bad"),
+        ):
+            parser = self.parse_row(SITE_NOTICE_ROW + posts)
+            self.assertFalse(parser.diagnostics.is_coverage_safe)
+
+    def test_similar_site_notice_rows_still_block_coverage(self) -> None:
+        original = "http://gall.dcinside.com/know/321"
+        bad_links = (
+            "/know/321", "//gall.dcinside.com/know/321",
+            "https://gall.dcinside.com/know/321",
+            "http://gall.dcinside.com.other.test/know/321",
+            "http://user@gall.dcinside.com/know/321",
+            "http://gall.dcinside.com:80/know/321",
+            "http://gall.dcinside.com/know/0321",
+            "http://gall.dcinside.com/know/0",
+            "http://gall.dcinside.com/know/１２",
+            "http://gall.dcinside.com/know/abc",
+            "/mgallery/board/view/?id=thesingularity&amp;no=321",
+            original + "/", original + "?id=example", original + "#fragment",
+        )
+        changes = (
+            ('class="ub-content"', 'class="ub-content us-post"'),
+            ('<tr ', '<tr data-no="unknown" '),
+            ('<tr ', '<tr data-type="icon_txt" '),
+            ('<tr ', '<tr data-no="" data-type="" '),
+            ('>-<', '>123<'),
+            ('gall_num', 'other_num'),
+            ('공지', '일반'),
+            ('gall_subject', 'other_subject'),
+            ('<td class="gall_subject">', '<td class="gall_subject"></td><td class="gall_subject">'),
+            ('icon_img icon_notice', 'icon_img icon_notice unknown'),
+            ('icon_notice', 'icon_txt'),
+            ('<em ', '<span '),
+            ('</em>', '</em><em class="icon_img icon_notice"></em>'),
+            ('</a>', ''),
+            ('</a>', '</a><a></a>'),
+            ('</tr>', '<td><a href="/mgallery/board/view/?id=thesingularity&amp;no=321">글</a></td></tr>'),
+        )
+        for before, after in [(original, link) for link in bad_links] + list(changes):
+            with self.subTest(before=before, after=after):
+                changed = SITE_NOTICE_ROW.replace(before, after)
+                self.assertNotEqual(changed, SITE_NOTICE_ROW)
+                parser = self.parse_row(changed + regular_row("105"))
+                self.assertTrue(parser.diagnostics.is_collection_safe)
+                self.assertFalse(parser.diagnostics.is_coverage_safe)
+                self.assertEqual([e.code for e in parser.diagnostics.errors], ["non_numeric_post_id"])
 
     def test_exact_advertisement_auxiliary_row_is_excluded(self) -> None:
         parser = self.parse_row(LIVE_AD_ROW + regular_row("105"))

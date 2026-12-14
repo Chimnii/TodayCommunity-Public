@@ -1265,6 +1265,38 @@ class CrawlCycleTests(unittest.TestCase):
         self.assertEqual(summary.stop_reason, "lookback_reached")
         self.assertEqual(summary.matched_posts, 1)
 
+    def test_site_notice_does_not_extend_hot_scan_beyond_ordered_cutoff_page(self) -> None:
+        notice = """
+        <tr class="ub-content">
+          <td class="gall_num">-</td><td class="gall_subject"><b>공지</b></td>
+          <td class="gall_tit ub-word"><a href="http://gall.dcinside.com/know/321">
+            <em class="icon_img icon_notice"></em><b>안내</b>
+          </a></td>
+        </tr>
+        """
+        fetcher = MappingFetcher({
+            1: page_html(notice, row(110, "2026-07-16 20:59:00", upvotes=5)),
+            2: page_html(notice, row(109, "2026-07-16 19:00:00", upvotes=5)),
+            3: page_html(row(108, "2026-07-16 18:00:00", upvotes=5)),
+        })
+        settings = config()
+        cycle = CrawlCycle(
+            target=get_target("dcinside-singularity"),
+            config=settings,
+            runtime=runtime(settings),
+            fetcher=fetcher,
+            cycle_started_at=FIXED_NOW,
+        )
+        result = cycle._run_hot_scan()
+        self.assertEqual(fetcher.requested_pages, [1, 2])
+        self.assertTrue(result.target_complete)
+        self.assertEqual(result.scanned_posts, 2)
+        self.assertEqual(result.matched_posts, 2)
+        self.assertEqual(result.stop_reason, "lookback_reached")
+        self.assertEqual(result.committed_intervals, 0)
+        self.assertEqual(result.confirmed_absences, 0)
+        self.assertEqual(result.deleted_posts, 0)
+
     def test_manager_bump_is_collection_safe_but_not_coverage_ordered(self) -> None:
         pages = {
             1: page_html(

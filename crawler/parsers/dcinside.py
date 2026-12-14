@@ -307,7 +307,14 @@ class DcinsideListParser(HTMLParser):
                     "data_type": data_type,
                     "row_class_tokens": set(row_class.split()),
                     "subject_text_parts": [],
+                    "no_post_attributes": "data-no" not in attrs and "data-type" not in attrs,
+                    "number_cell_count": 0,
+                    "number_text_parts": [],
+                    "link_count": 0,
+                    "title_cell_count": 0,
                     "title_link_count": 0,
+                    "in_site_notice_link": False,
+                    "site_notice_icon_seen": False,
                     "normal_view_link_seen": False,
                     "survey_signal_seen": data_no.casefold() in {"survey", "\uc124\ubb38"},
                     "interview_signal_seen": False,
@@ -352,6 +359,11 @@ class DcinsideListParser(HTMLParser):
                     self.current_row["subject_cell_count"] += 1
             elif "gall_tit" in td_class_tokens:
                 self.current_cell = "title"
+                if self.current_row["row_kind"] == "non_numeric":
+                    self.current_row["title_cell_count"] += 1
+            elif "gall_num" in td_class_tokens and self.current_row["row_kind"] == "non_numeric":
+                self.current_cell = "number"
+                self.current_row["number_cell_count"] += 1
             elif "gall_date" in td_class_tokens:
                 self.current_cell = "date"
                 if self.current_row.get("row_kind") == "candidate":
@@ -384,6 +396,8 @@ class DcinsideListParser(HTMLParser):
             if any("reply" in token.casefold() for token in class_tokens):
                 self.current_row["comment_markup_seen"] = True
 
+        if tag == "a" and self.current_row["row_kind"] == "non_numeric":
+            self.current_row["link_count"] += 1
         if tag == "a" and self.current_cell == "title":
             href = attrs.get("href", "").strip()
             if self.current_row.get("row_kind") == "non_numeric":
@@ -407,6 +421,12 @@ class DcinsideListParser(HTMLParser):
                 self.current_row["survey_icon_count"] += 1
             elif tag == "em" and icon_classes == {"icon_img", "icon_ad"}:
                 self.current_row["advertisement_icon_count"] += 1
+            elif (
+                tag == "em"
+                and icon_classes == {"icon_img", "icon_notice"}
+                and self.current_row["in_site_notice_link"]
+            ):
+                self.current_row["site_notice_icon_seen"] = True
             return
 
         if tag == "span" and self.current_row.get("row_kind") == "candidate":
@@ -439,6 +459,8 @@ class DcinsideListParser(HTMLParser):
             self.current_cell = "subject"
         elif tag == "a":
             self.capture_title = False
+            if self.current_row and self.current_row["row_kind"] == "non_numeric":
+                self.current_row["in_site_notice_link"] = False
         elif tag == "td":
             self.current_cell = None
         elif tag == "tr" and self.current_row:
@@ -483,6 +505,8 @@ class DcinsideListParser(HTMLParser):
         if self.current_row.get("row_kind") == "non_numeric":
             if self.current_cell == "subject":
                 self.current_row["subject_text_parts"].append(cleaned)
+            elif self.current_cell == "number":
+                self.current_row["number_text_parts"].append(cleaned)
             return
 
         if self.current_row.get("row_kind") != "candidate":
@@ -503,6 +527,9 @@ class DcinsideListParser(HTMLParser):
         row["title_link_count"] += 1
         if not href:
             return
+        row["in_site_notice_link"] = bool(
+            re.fullmatch(r"http://gall\.dcinside\.com/know/[1-9][0-9]*", href)
+        )
         resolved = urlparse(urljoin(self.base_url, href))
         if resolved.path.rstrip("/") == POST_PATH_SEGMENT.rstrip("/"):
             row["normal_view_link_seen"] = True
@@ -653,6 +680,21 @@ class DcinsideListParser(HTMLParser):
             )
             return
 
+        # The site-wide notice is repeated on each listing. Only its exact
+        # unnumbered row can be ignored. It is never itself a post or a cutoff.
+        site_notice = (
+            row["no_post_attributes"]
+            and row_classes == {"ub-content"}
+            and row["number_cell_count"] == 1
+            and row["number_text_parts"] == ["-"]
+            and row["subject_cell_count"] == 1
+            and subject_label == "공지"
+            and row["title_cell_count"] == 1
+            and row["link_count"] == row["title_link_count"] == 1
+            and row["title_icon_count"] == 1
+            and row["site_notice_icon_seen"]
+            and not row["in_site_notice_link"]
+        )
         interview_auxiliary = (
             bool(row["interview_signal_seen"])
             and str(row["external_post_id"]) == ""
@@ -673,6 +715,7 @@ class DcinsideListParser(HTMLParser):
             data_type == "icon_survey"
             or "survey" in row_classes
             or bool(row["survey_signal_seen"])
+            or site_notice
             or interview_auxiliary
             or advertisement_auxiliary
             or subject_label in SURVEY_SUBJECT_LABELS
