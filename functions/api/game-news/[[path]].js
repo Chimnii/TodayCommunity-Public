@@ -4,6 +4,7 @@ import {
   readLinkArchiveFilters,
   resolveAuthIdentity,
 } from "../_auth.js";
+import { hydratePosts, PostArchiveUnavailable } from "../../_post-archive.js";
 
 const POST_KEY_PATTERN = /^[a-f0-9]{32}$/;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{16,100}$/;
@@ -367,7 +368,7 @@ function assertIdempotentMatch(row, columns, values) {
   }
 }
 
-async function getHidden(db, countOnly = false) {
+async function getHidden(db, countOnly, store) {
   if (countOnly) {
     const rows = await queryAll(db, `
       SELECT COUNT(*) AS count FROM (
@@ -382,14 +383,15 @@ async function getHidden(db, countOnly = false) {
   const rows = await queryAll(
     db,
     `
-    SELECT external_post_id AS post_key, title, post_url, subject, last_seen_at
+    SELECT external_post_id AS post_key, title, post_url, subject, last_seen_at, id AS post_id
     FROM posts
     WHERE archive_key = 'game-news' AND status = 'hidden'
     ORDER BY last_seen_at DESC, id DESC
     LIMIT ${MAX_HIDDEN_ITEMS}
     `
   );
-  return jsonResponse({ items: rows });
+  await hydratePosts(rows, store, "game-news");
+  return jsonResponse({ items: rows.map(({ post_id, ...item }) => item) });
 }
 
 async function postVisibility(request, db, actor) {
@@ -783,7 +785,8 @@ export async function onRequestGet(context) {
       if (!db) {
         throw new Error("D1 binding is unavailable");
       }
-      response = await getHidden(db, new URL(context.request.url).searchParams.get("count_only") === "1");
+      response = await getHidden(db, new URL(context.request.url).searchParams.get("count_only") === "1",
+        context.env.POST_ARCHIVE);
     } else if (ruleDocuments.has(resource)) {
       requireCapability(identity, "manage_rules");
       if (!db) {
@@ -807,6 +810,9 @@ export async function onRequestGet(context) {
     if (error instanceof AuthConfigurationError) {
       console.error("Authentication configuration failed", error.message);
       return jsonResponse({ error: "인증 서비스를 사용할 수 없습니다." }, 503);
+    }
+    if (error instanceof PostArchiveUnavailable) {
+      return jsonResponse({ error: "보관 글을 불러올 수 없습니다." }, 503);
     }
     console.error("Game-news owner API failed", error);
     return jsonResponse({ error: "요청을 처리하지 못했습니다." }, 500);

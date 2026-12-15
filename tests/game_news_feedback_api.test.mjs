@@ -13,7 +13,8 @@ const auth = await import(authDataUrl);
 const source = (await readFile(
   new URL("../functions/api/game-news/[[path]].js", import.meta.url),
   "utf8"
-)).replace('"../_auth.js"', `"${authDataUrl}"`);
+)).replace('"../_auth.js"', `"${authDataUrl}"`)
+  .replace('"../../_post-archive.js"', JSON.stringify(new URL("../functions/_post-archive.js", import.meta.url).href));
 const api = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
 );

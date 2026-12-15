@@ -9,7 +9,10 @@ export async function loadModule(path, replacements = []) {
 
 const authUrl = await loadModule("../../functions/api/_auth.js");
 export const auth = await import(authUrl);
-export const api = await import(await loadModule("../../functions/api/favorites.js", [['"./_auth.js"', `"${authUrl}"`]]));
+export const api = await import(await loadModule("../../functions/api/favorites.js", [
+  ['"./_auth.js"', `"${authUrl}"`],
+  ['"../_post-archive.js"', JSON.stringify(new URL("../../functions/_post-archive.js", import.meta.url).href)],
+]));
 const schema = await readFile(new URL("../../cloudflare/schema.sql", import.meta.url), "utf8");
 
 export async function fixture(count = 65) {

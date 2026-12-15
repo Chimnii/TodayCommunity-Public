@@ -1,4 +1,5 @@
 import { AuthConfigurationError, resolveAuthIdentity } from "./_auth.js";
+import { hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
 
 const MAX_SCAN = 512;
 const PAGE_SIZE = 30;
@@ -109,6 +110,7 @@ export async function onRequest(context) {
         result = { post_ids: items.map(item => item.post_id) };
       } else {
         result = await list(db, params);
+        await hydratePosts(result.posts, context.env.POST_ARCHIVE);
       }
     } else if (request.method === "POST") {
       const origin = request.headers.get("Origin");
@@ -148,7 +150,8 @@ export async function onRequest(context) {
     }
     return response(result, 200, identity.cookies_to_clear);
   } catch (error) {
-    const status = error instanceof RequestError ? error.status : error instanceof AuthConfigurationError ? 503 : 500;
+    const status = error instanceof RequestError ? error.status
+      : error instanceof AuthConfigurationError || error instanceof PostArchiveUnavailable ? 503 : 500;
     return response({ error: status < 500 ? error.message : "즐겨찾기를 처리하지 못했습니다. 잠시 후 다시 시도해 주세요." }, status, identity?.cookies_to_clear);
   }
 }

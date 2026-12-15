@@ -1,4 +1,5 @@
 import { rankStateSql, readRankedPage } from "../_archive-rank.js";
+import { hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
@@ -597,7 +598,7 @@ function publicLatestTopicTrends(row) {
   );
 }
 
-async function loadLegacyTopicTrends(db, archiveKey) {
+async function loadLegacyTopicTrends(db, archiveKey, store) {
   const [snapshotResult, itemsResult] = await db.batch([
     db
       .prepare(
@@ -620,6 +621,7 @@ async function loadLegacyTopicTrends(db, archiveKey) {
                  (
                    SELECT json_group_array(
                      json_object(
+                       'post_id', representative.id,
                        'external_post_id', representative.external_post_id,
                        'title', representative.title,
                        'post_url', representative.post_url,
@@ -627,7 +629,7 @@ async function loadLegacyTopicTrends(db, archiveKey) {
                      )
                    )
                    FROM (
-                     SELECT post.external_post_id, post.title, post.post_url,
+                     SELECT post.id, post.external_post_id, post.title, post.post_url,
                             post.created_at
                      FROM community_topic_snapshot_representatives AS link
                      INNER JOIN posts AS post ON post.id = link.post_id
@@ -656,10 +658,13 @@ async function loadLegacyTopicTrends(db, archiveKey) {
       )
       .bind(archiveKey),
   ]);
-  return publicTopicTrends(
-    firstResult(snapshotResult),
-    itemsResult?.results ?? []
-  );
+  const items = (itemsResult?.results ?? []).map(row => ({
+    ...row, representatives: parseJsonArray(row.representative_posts_json),
+  }));
+  await hydratePosts(items.flatMap(row => row.representatives).filter(Boolean), store, archiveKey);
+  return publicTopicTrends(firstResult(snapshotResult), items.map(row => ({
+    ...row, representative_posts_json: JSON.stringify(row.representatives),
+  })));
 }
 
 function publicArchive(row) {
@@ -920,6 +925,7 @@ export async function onRequestGet(context) {
     }
 
     const db = meteredDatabase(context.env.DB, usage);
+    const postStore = context.env.POST_ARCHIVE && meteredDatabase(context.env.POST_ARCHIVE, usage);
     if (runsOnly) {
       // Keep the public-target check and history in the same DB snapshot.
       const runs = recentRunsStatement(db, target);
@@ -1175,7 +1181,7 @@ export async function onRequestGet(context) {
       ? publicLatestTopicTrends(firstResult(topicLatestResult))
       : null;
     if (!cachedMetadata && communityArchive && !topicTrends) {
-      topicTrends = await loadLegacyTopicTrends(db, target);
+      topicTrends = await loadLegacyTopicTrends(db, target, postStore);
     }
     const runs = listOnly ? [] : cachedMetadata?.runs ?? publicRuns(runResult.results);
     if (!cachedMetadata && metadataCache) {
@@ -1221,6 +1227,7 @@ export async function onRequestGet(context) {
       return post.archive_key === "game-news"
         ? { ...post, feedback_key: String(post.external_post_id || "") } : post;
     });
+    await hydratePosts(posts, postStore);
     const visibleFrom = posts.length > 0 ? offset + 1 : 0;
     const visibleTo = posts.length > 0 ? offset + posts.length : 0;
 
@@ -1289,6 +1296,9 @@ export async function onRequestGet(context) {
     return response;
   } catch (error) {
     usage.outcome = "failed";
+    if (error instanceof PostArchiveUnavailable) {
+      return jsonResponse({ error: "Post archive temporarily unavailable." }, 503, false);
+    }
     console.error("Archive API failed", { name: error?.name || "Error" });
     return jsonResponse({ error: "Failed to load archive data from D1." }, 500);
   } finally {

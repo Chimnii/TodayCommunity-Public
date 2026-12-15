@@ -34,7 +34,8 @@ const api = await import(
 );
 const feedbackSource = (await readFile(
   new URL("../functions/api/game-news/[[path]].js", import.meta.url), "utf8"
-)).replace('"../_auth.js"', `"${authDataUrl}"`);
+)).replace('"../_auth.js"', `"${authDataUrl}"`)
+  .replace('"../../_post-archive.js"', JSON.stringify(new URL("../functions/_post-archive.js", import.meta.url).href));
 const feedback = await import(
   `data:text/javascript;base64,${Buffer.from(feedbackSource).toString("base64")}`
 );
