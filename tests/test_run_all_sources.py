@@ -189,21 +189,21 @@ class RunAllSourcesTests(unittest.TestCase):
         self.assertEqual(agent.hot_lookback_minutes, 180)
         self.assertEqual(agent.hot_max_seconds, 240)
 
-    def test_backfill_config_reserves_positive_history_window(self) -> None:
+    def test_scheduled_sweep_never_reserves_time_for_history(self) -> None:
         for target_key in (
             "dcinside-singularity",
             "dcinside-ai-utilize",
             "dcinside-zeus-pride",
         ):
             with self.subTest(target=target_key):
-                with patch.dict(os.environ, {}, clear=True):
+                with patch.dict(os.environ, {"TC_DEEP_RESERVED_SECONDS": "300"}, clear=True):
                     config = dc_cycle_config(
                         get_target(target_key), CYCLE_MODE_BACKFILL
                     )
-                self.assertGreater(config.deep_reserved_seconds, 0)
-                if target_key in ("dcinside-singularity", "dcinside-ai-utilize"):
-                    self.assertTrue(config.recent_first)
-                    self.assertLessEqual(config.deep_reserved_seconds, 90)
+                self.assertEqual(config.deep_reserved_seconds, 0)
+                self.assertTrue(config.recent_first)
+                self.assertTrue(config.recent_only)
+                self.assertTrue(dc_cycle_config(get_target(target_key), CYCLE_MODE_HOT).recent_only)
                 self.assertLess(
                     config.hot_max_seconds + config.deep_reserved_seconds,
                     config.cycle_max_seconds,

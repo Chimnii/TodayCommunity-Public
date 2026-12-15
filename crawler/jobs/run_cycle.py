@@ -88,6 +88,7 @@ class CycleConfig:
     block_cooldown_hours: float = DEFAULT_BLOCK_COOLDOWN_HOURS
     transient_fetch_attempts: int = DEFAULT_TRANSIENT_FETCH_ATTEMPTS
     recent_first: bool = False
+    recent_only: bool = False
 
     def __post_init__(self) -> None:
         if self.finalization_age_hours <= 0:
@@ -237,7 +238,7 @@ class CrawlCycle:
         if mode not in VALID_CYCLE_MODES:
             choices = ", ".join(VALID_CYCLE_MODES)
             raise ValueError(f"unknown crawl mode {mode!r}; expected one of: {choices}")
-        if mode != CYCLE_MODE_HOT and config.deep_reserved_seconds <= 0:
+        if mode != CYCLE_MODE_HOT and not config.recent_only and config.deep_reserved_seconds <= 0:
             raise ValueError(
                 "full and backfill crawl modes require a positive history reservation"
             )
@@ -256,6 +257,11 @@ class CrawlCycle:
         self.run_started_at = canonical_utc(self.cycle_started_at)
         self.finalization_cutoff = self.cycle_started_at - timedelta(
             hours=config.finalization_age_hours
+        )
+        # Allow four six-hour opportunities to observe a mature post. An
+        # outage or an empty coverage table must not restart an old crawl.
+        self.recent_floor = (
+            self.finalization_cutoff - timedelta(days=1) if config.recent_only else None
         )
         self.hot_cutoff = self.cycle_started_at - timedelta(
             minutes=config.hot_lookback_minutes
@@ -379,7 +385,7 @@ class CrawlCycle:
                 break
 
             self._update_summary(summary, snapshot)
-            for post in snapshot.posts:
+            for post in self._within_window(snapshot.posts):
                 if self.curate_new_posts or is_qualifying_post(
                     post,
                     self.target.min_upvotes,
@@ -442,6 +448,12 @@ class CrawlCycle:
             )
 
     def _run_backfill(self) -> List[PhaseSummary]:
+        if self.config.recent_only:
+            recent = self._run_recent_finalization()
+            if self.client:
+                self._record_summary(recent)
+            return [recent]
+
         # Recent finalization first connects the moving cutoff boundary to
         # authoritative coverage. History then spends the reserved window on
         # the newest remaining gap before extending the oldest frontier.
@@ -479,6 +491,7 @@ class CrawlCycle:
             )
             if (
                 self.mode == CYCLE_MODE_BACKFILL
+                and not self.config.recent_only
                 and self.observed_head_last_page is None
                 and cutoff_page_hint != 1
             ):
@@ -503,14 +516,29 @@ class CrawlCycle:
         cutoff_page = snapshot.page
         gap = self._bumped_cutoff_probe
         while True:
-            eligible = self._eligible_posts(snapshot.posts)
+            posts = self._within_window(snapshot.posts)
+            clipped = len(posts) != len(snapshot.posts)
+            # An older row between in-window IDs is not proof of a continuous
+            # range. Persist only individual observations on this page.
+            if clipped and snapshot.coverage_ordered and posts != snapshot.posts[:len(posts)]:
+                summary.matched_posts += self._persist_collection_safe_eligible(posts)
+                summary.status = "partial"
+                summary.stop_reason = "recent_window_not_id_prefix"
+                return summary
+            if clipped and not posts:
+                summary.target_complete = not gap and snapshot.coverage_ordered
+                if not summary.target_complete:
+                    summary.status = "partial"
+                summary.stop_reason = "recent_window_reached"
+                return summary
+            eligible = self._eligible_posts(posts)
             if self.config.recent_first and (not snapshot.coverage_ordered or (gap and not eligible)):
                 # An old bumped row may sit among fresh posts. Never make
                 # this page an ID interval, an absence or an end-of-feed proof.
                 gap = True
                 summary.status = "partial"
                 summary.stop_reason = "page_order_not_coverage_safe"
-                summary.matched_posts += self._persist_collection_safe_eligible(snapshot.posts)
+                summary.matched_posts += self._persist_collection_safe_eligible(posts)
                 if snapshot.can_prove_last_page:
                     return summary
                 try:
@@ -523,11 +551,15 @@ class CrawlCycle:
                     return summary
                 continue
             if not eligible:
+                if clipped:
+                    summary.target_complete = True
+                    summary.stop_reason = "recent_window_reached"
+                    return summary
                 summary.status = "partial"
                 summary.stop_reason = "cutoff_page_has_no_eligible_posts"
                 return summary
             if not finalization_eligibility_is_id_suffix(
-                snapshot.posts, self.finalization_cutoff
+                posts, self.finalization_cutoff
             ):
                 # Concurrent inserts can assign neighboring IDs a few seconds
                 # out of timestamp order. Never let one still-live observed
@@ -547,14 +579,18 @@ class CrawlCycle:
                 preview,
                 self._effective_coverage(),
             )
-            committed = self._commit_finalized_page(snapshot.posts)
+            committed = self._commit_finalized_page(posts)
             summary.matched_posts += count_qualifying(eligible, self.target)
             summary.committed_intervals += 1 if committed else 0
 
             if gap and (rejoined_coverage or snapshot.can_prove_last_page):
                 summary.stop_reason = "ordered_pages_saved_with_gap"
                 return summary
-            if not gap and self._mark_history_frontier_exhausted(snapshot, preview):
+            if self.config.recent_only and (clipped or snapshot.can_prove_last_page):
+                summary.target_complete = not gap
+                summary.stop_reason = "recent_window_reached"
+                return summary
+            if not self.config.recent_only and not gap and self._mark_history_frontier_exhausted(snapshot, preview):
                 summary.target_complete = True
                 summary.stop_reason = "recent_frontier_exhausted"
                 return summary
@@ -1396,7 +1432,7 @@ class CrawlCycle:
         self._update_summary(summary, snapshot)
         if self.config.recent_first and summary.run_type in {"finalize_recent", "backfill_history"}:
             self._recent_seen_ids.update(
-                int(post.external_post_id) for post in self._eligible_posts(snapshot.posts)
+                int(post.external_post_id) for post in self._eligible_posts(self._within_window(snapshot.posts))
             )
             self._recent_id_ranges.pop(page, None)
             if snapshot.coverage_ordered and snapshot.navigation_valid and snapshot.posts:
@@ -1536,7 +1572,7 @@ class CrawlCycle:
                 f"board_id={navigation.expected_board_id!r}): {details}"
             )
 
-        self._invalidate_observed_absences(page, parser.posts)
+        self._invalidate_observed_absences(page, self._within_window(parser.posts))
 
         if (
             page == 1
@@ -1602,7 +1638,14 @@ class CrawlCycle:
         if invalidated and self._historical_phase_active:
             raise CoverageChanged(page, posts)
 
+    def _within_window(self, posts: Sequence[DcinsidePost]) -> Sequence[DcinsidePost]:
+        if self.recent_floor is None:
+            return posts
+        return [post for post in posts if parse_datetime(post.created_at) >= self.recent_floor]
+
     def _eligible_posts(self, posts: Sequence[DcinsidePost]) -> List[DcinsidePost]:
+        # Cutoff search needs to distinguish rows too old from rows too new.
+        # Apply the lower boundary only when consuming a located page.
         return [
             post
             for post in posts
@@ -1615,7 +1658,7 @@ class CrawlCycle:
     ) -> int:
         """Archive qualifying rows without creating authoritative coverage."""
 
-        eligible = self._eligible_posts(posts)
+        eligible = self._eligible_posts(self._within_window(posts))
         matched = count_qualifying(eligible, self.target)
         if not self.client or not eligible:
             return matched
@@ -2145,11 +2188,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run one safe TodayCommunity hot-scan/finalization cycle."
     )
-    parser.add_argument("--target", default="dcinside-singularity")
+    parser.add_argument("--target")
     parser.add_argument(
         "--mode",
         choices=VALID_CYCLE_MODES,
-        default=CYCLE_MODE_FULL,
+        default=CYCLE_MODE_HOT,
         help="Run the full cycle, only the hot scan, or only finalization/backfill.",
     )
     parser.add_argument(
@@ -2157,7 +2200,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         default=is_truthy(get_env("TC_PERSIST", "0")),
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.mode != CYCLE_MODE_HOT and not args.target:
+        parser.error("a one-off historical scan requires an explicit --target")
+    args.target = args.target or "dcinside-singularity"
+    return args
 
 
 def status_requires_failure_exit(status: str) -> bool:

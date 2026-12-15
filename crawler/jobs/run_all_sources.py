@@ -101,30 +101,19 @@ def dc_cycle_config(target: TargetBoard, mode: str) -> CycleConfig:
 
     if mode == CYCLE_MODE_HOT:
         cycle_seconds = max(hot_seconds, cycle_seconds)
-        deep_reserved_seconds = 0.0
     else:
         hot_seconds = min(hot_seconds, max(1.0, cycle_seconds - 2.0))
-        default_reservation = min(300.0, cycle_seconds / 2.0)
-        deep_reserved_seconds = min(
-            default_reservation,
-            max(1.0, cycle_seconds - hot_seconds - 1.0),
-        )
-        if target.key == "dcinside-singularity":
-            deep_reserved_seconds = _env_float(
-                "TC_DEEP_RESERVED_SECONDS", deep_reserved_seconds
-            )
-
-    recent_first = mode == CYCLE_MODE_BACKFILL and target.key in {
-        "dcinside-singularity", "dcinside-ai-utilize"
-    }
+    # The scheduled workflow keeps its old name and arguments. No sweep,
+    # including one with the old reservation env var, should start history.
     return CycleConfig(
         finalization_age_hours=finalization_hours,
         hot_lookback_minutes=lookback_minutes,
         hot_max_seconds=hot_seconds,
         cycle_max_seconds=cycle_seconds,
         min_request_interval_seconds=request_interval,
-        deep_reserved_seconds=min(90.0, deep_reserved_seconds) if recent_first else deep_reserved_seconds,
-        recent_first=recent_first,
+        deep_reserved_seconds=0.0,
+        recent_first=mode == CYCLE_MODE_BACKFILL,
+        recent_only=True,
         block_cooldown_hours=cooldown_hours,
         transient_fetch_attempts=transient_attempts,
     )

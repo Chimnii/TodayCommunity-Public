@@ -252,6 +252,84 @@ def post(post_id: int, created_at: str, upvotes: int = 5) -> DcinsidePost:
 
 
 class CrawlCycleTests(unittest.TestCase):
+    def scheduled_cycle(self, pages, *, mode=CYCLE_MODE_BACKFILL, last_page=50):
+        from crawler.jobs.run_all_sources import dc_cycle_config
+        target = get_target("dcinside-singularity")
+        settings = replace(dc_cycle_config(target, mode), min_request_interval_seconds=0.001,
+                           finalization_age_hours=12)
+        return CrawlCycle(target=target, config=settings, runtime=runtime(settings),
+                          fetcher=MappingFetcher(pages, last_page=last_page), cycle_started_at=FIXED_NOW,
+                          mode=mode, client=SqliteClient())
+
+    def test_scheduled_finalizer_clips_old_tail_and_skips_history_even_without_coverage(self):
+        cycle = self.scheduled_cycle({
+            1: page_html(row(11, "2026-07-16 09:00:01", upvotes=6),
+                         row(10, "2026-07-16 09:00:00", upvotes=6)),
+            2: page_html(row(9, "2026-07-15 09:00:00", upvotes=6),
+                         row(8, "2026-07-15 08:59:59", upvotes=6)),
+        })
+        with patch.object(cycle, "_run_historical_backfill", side_effect=AssertionError), \
+             patch.object(cycle, "_sync_confirmed_deletions", side_effect=AssertionError):
+            result = cycle.run()
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual([p["run_type"] for p in result["phases"]], ["finalize_recent"])
+        self.assertEqual(result["phases"][0]["stop_reason"], "recent_window_reached")
+        self.assertEqual(cycle.fetcher.requested_pages, [1, 2])
+        self.assertEqual([(r.oldest_post_id, r.newest_post_id) for r in cycle.coverage], [(9, 10)])
+        self.assertEqual(cycle.client.query("SELECT external_post_id FROM posts ORDER BY id"),
+                         [{"external_post_id": "10"}, {"external_post_id": "9"}])
+        self.assertEqual(cycle.client.query("SELECT run_type FROM crawl_runs"), [{"run_type": "finalize_recent"}])
+        self.assertNotIn("history_frontier_exhausted", cycle.source_state.state_metadata)
+
+    def test_scheduled_probe_treats_old_rows_as_older_bound_without_following_history_hint(self):
+        cycle = self.scheduled_cycle({
+            1: page_html(row(11, "2026-07-16 10:00:00", upvotes=6)),
+            2: page_html(row(10, "2026-07-16 09:00:00", upvotes=6)),
+            3: page_html(row(9, "2026-06-15 08:59:59", upvotes=6)),
+        })
+        cycle.source_state.state_metadata.update(finalize_page_hint=3, history_page_hint=42)
+        result = cycle.run()
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(cycle.fetcher.requested_pages, [3, 2, 1, 3])
+        self.assertEqual(cycle.source_state.state_metadata["history_page_hint"], 42)
+        self.assertEqual(cycle.client.query("SELECT external_post_id FROM posts"), [{"external_post_id": "10"}])
+
+    def test_scheduled_hot_and_finalizer_ignore_old_promotions_and_never_bridge_old_middle(self):
+        for mode in [CYCLE_MODE_HOT, CYCLE_MODE_BACKFILL]:
+            with self.subTest(mode=mode):
+                cycle = self.scheduled_cycle({1: page_html(
+                    row(13, "2026-07-16 09:00:00", upvotes=6),
+                    row(12, "2026-04-16 09:00:00", upvotes=6),
+                    row(11, "2026-07-16 08:00:00", upvotes=6))}, mode=mode, last_page=1)
+                result = cycle.run()
+                self.assertEqual(result["status"], "partial" if mode == CYCLE_MODE_BACKFILL else "completed")
+                self.assertEqual(cycle.coverage, [])
+                self.assertEqual(cycle.client.query("SELECT external_post_id FROM posts ORDER BY external_post_id"),
+                                 [{"external_post_id": "11"}, {"external_post_id": "13"}])
+
+    def test_scheduled_bumped_cutoff_probe_never_collects_old_promoted_row(self):
+        cycle = self.scheduled_cycle({
+            1: page_html(row(16, "2026-07-16 11:00:00"), row(5, "2026-04-16 09:00:00", upvotes=6),
+                         row(15, "2026-07-16 10:00:00")),
+            2: page_html(row(14, "2026-07-16 09:00:00", upvotes=6)),
+        }, last_page=2)
+        result = cycle.run()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(cycle.client.query("SELECT external_post_id FROM posts"), [{"external_post_id": "14"}])
+        self.assertEqual(cycle.coverage_absences, [])
+        self.assertNotIn("history_frontier_exhausted", cycle.source_state.state_metadata)
+
+    def test_one_off_history_requires_explicit_mode_and_target(self):
+        from crawler.jobs.run_cycle import parse_args
+        with patch("sys.argv", ["run_cycle"]):
+            self.assertEqual(parse_args().mode, "hot")
+        for mode in ("backfill", "full"):
+            with patch("sys.argv", ["run_cycle", "--mode", mode]), patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    parse_args()
+            with patch("sys.argv", ["run_cycle", "--mode", mode, "--target", "new-board"]):
+                self.assertEqual(parse_args().target, "new-board")
+
     def test_mixed_title_receipts_keep_exact_decision_times_in_a_block(self):
         from crawler.dc_curation import title_receipt_times
         stamps = {"1": 1797110000, "t1797110001": "~00~0f~ff", "t1797110060": "~ab"}
