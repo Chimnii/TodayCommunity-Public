@@ -439,9 +439,6 @@ CREATE TABLE IF NOT EXISTS game_news_evaluations (
   FOREIGN KEY (candidate_id) REFERENCES game_news_candidates(id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_game_news_evaluations_candidate_time
-  ON game_news_evaluations (candidate_id, evaluated_at DESC, id DESC);
-
 CREATE TABLE IF NOT EXISTS game_news_feedback (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   candidate_id INTEGER NOT NULL,
