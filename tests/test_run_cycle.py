@@ -775,6 +775,23 @@ class CrawlCycleTests(unittest.TestCase):
         self.assertEqual(client.query("SELECT status FROM crawl_runs"), [{"status": "failed"}])
         self.assertEqual(client.query("SELECT * FROM coverage_intervals"), [])
 
+    def test_ordinary_hot_run_keeps_counters_and_job_details_without_duplicate_json(self) -> None:
+        normal = PhaseSummary("hot_scan", target_complete=True, stop_reason="lookback_reached",
+                              scanned_pages=3, scanned_posts=84, matched_posts=8, pages=[1, 2, 3])
+        self.assertEqual(normal.stored_diagnostic(), "")
+        self.assertEqual(json.loads(normal.metadata())["pages"], [1, 2, 3])
+        with patch("crawler.jobs.run_cycle.record_run") as save:
+            recorded = type("Recorded", (), {"client": True, "target": object(), "run_started_at": "now"})()
+            CrawlCycle._record_summary(recorded, normal)
+            args = save.call_args.kwargs
+            self.assertEqual((args["scanned_pages"], args["scanned_posts"], args["matched_posts"]), (3, 84, 8))
+            self.assertEqual(args["error_message"], "")
+        for changes in (dict(run_type="finalize_recent"), dict(status="partial"), dict(status="failed"),
+                        dict(status="blocked"), dict(target_complete=False), dict(stop_reason="timeout"),
+                        dict(committed_intervals=1), dict(confirmed_absences=1), dict(deleted_posts=1)):
+            other = replace(normal, **changes)
+            self.assertEqual(other.stored_diagnostic(), other.metadata(), changes)
+
     def test_operational_defaults_match_the_allocated_cycle_windows(self) -> None:
         settings = CycleConfig()
 

@@ -177,6 +177,17 @@ class PhaseSummary:
             separators=(",", ":"),
         )
 
+    def stored_diagnostic(self) -> str:
+        # Keep the complete phase in the job output. A routine hot pass has
+        # no coverage decision to audit and already has dedicated counters.
+        if (
+            self.run_type == "hot_scan" and self.status == "completed"
+            and self.target_complete and self.stop_reason == "lookback_reached"
+            and not (self.committed_intervals or self.confirmed_absences or self.deleted_posts)
+        ):
+            return ""
+        return self.metadata()
+
 
 class CoverageChanged(RuntimeError):
     """Abort stale historical target selection after absence invalidation."""
@@ -1791,7 +1802,7 @@ class CrawlCycle:
             scanned_posts=summary.scanned_posts,
             matched_posts=summary.matched_posts,
             run_started_at=self.run_started_at,
-            error_message=summary.metadata(),
+            error_message=summary.stored_diagnostic(),
             ensure_source=False,
             run_type=summary.run_type,
         )
