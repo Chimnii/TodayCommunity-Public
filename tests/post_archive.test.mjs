@@ -11,8 +11,8 @@ const digest = data => createHash("sha256").update(data).digest("base64url");
 const columns = ["post_url", "created_at_raw", "fetched_at", "qualifies_by",
   "summary", "publisher", "content_kind", "evidence_level"];
 
-async function setup(t) {
-  const f = await fixture(76);
+async function setup(t, count = 76) {
+  const f = await fixture(count);
   const target = new DatabaseSync(":memory:");
   t.after(() => { f.sqlite.close(); target.close(); });
   target.exec("CREATE TABLE post_documents (digest TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID");
@@ -36,6 +36,19 @@ async function setup(t) {
       .run("d1p1:" + address, id);
     return address;
   };
+  const pack = ids => {
+    const rows = ids.map(id => f.sqlite.prepare("SELECT * FROM posts WHERE id=?").get(id));
+    const { archive_key: a, source_key: s } = rows[0];
+    assert.ok(rows.every(r => r.archive_key === a && r.source_key === s));
+    const p = rows.map(r => [r.id, r.external_post_id, r.title, r.original_title, r.post_url, r.summary,
+      r.publisher, r.content_kind, r.evidence_level, r.created_at_raw, r.fetched_at, r.qualifies_by]);
+    const data = JSON.stringify({ v: 2, a, s, p });
+    const key = digest(data);
+    target.prepare("INSERT INTO post_documents VALUES(?,?)").run(key, data);
+    const update = f.sqlite.prepare("UPDATE posts SET title='',original_title=NULL,post_url=?,summary=NULL,publisher=NULL,content_kind=NULL,evidence_level=NULL,created_at_raw='',fetched_at='',qualifies_by='' WHERE id=?");
+    for (const id of ids) update.run("d1p2:" + key, id);
+    return key;
+  };
   const archive = async query => {
     const result = await onRequestGet({ env: f.env, request: new Request("https://example.com/api/archive?" + query,
       { headers: { "cache-control": "no-cache" } }) });
@@ -46,8 +59,84 @@ async function setup(t) {
       { headers: { Cookie: f.cookies[who] } }) });
     return { status: response.status, body: await response.json() };
   };
-  return { ...f, archive, hidden, move, reads, target };
+  return { ...f, archive, hidden, move, pack, reads, target };
 }
+
+test("v2 title search keeps literal LIKE, original titles, Korean, emoji, scores and favorites", async t => {
+  const f = await setup(t);
+  f.sqlite.exec("UPDATE posts SET title='한글 🏆 aB%_z\\c',original_title='À BC 東京' WHERE id=2");
+  f.sqlite.exec("UPDATE posts SET title='한글 🏆 abXaz\\c',subject='외신' WHERE id=4");
+  f.sqlite.exec("INSERT INTO shared_favorites(post_id) VALUES(2)");
+  const favorite = (await favorites(f)).body;
+  const filters = ["q=한글", "q=ab%25_Z%5Cc", "q=AB%25%5F", "q=BC", "q=東京", "q=À", "q=à",
+    "q=🏆&subject=정보", "subject=정보", "q=🏆&min_comments=4", "q=없는제목", "page=3", "q=테스트%203"];
+  const queries = filters.map(value => "target=all&" + value);
+  const before = [];
+  for (const query of queries) before.push(await f.archive(query));
+  assert.deepEqual(before[1].body.posts.map(p => p.post_id), [2]);
+  assert.deepEqual(before[6].body.posts, []);
+  f.pack([2, 4, 6, 8, 10, 12]);
+  f.move(3);
+  for (const [index, query] of queries.entries()) {
+    f.reads.length = 0;
+    const after = await f.archive(query);
+    assert.equal(after.status, 200);
+    assert.deepEqual(after.body.posts, before[index].body.posts);
+    assert.deepEqual(after.body.pagination, before[index].body.pagination);
+    assert.ok(!JSON.stringify(after.body).includes("d1p"));
+    if (index === 1) assert.deepEqual(f.reads, [1]);
+  }
+  assert.deepEqual((await favorites(f)).body.posts, favorite.posts);
+  f.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=2");
+  assert.deepEqual((await f.archive("target=all&q=東京")).body.posts, []);
+  assert.deepEqual((await favorites(f)).body.posts, []);
+  assert.equal((await f.hidden("admin")).body.items[0].title, "한글 🏆 aB%_z\\c");
+});
+
+test("v2 sparse searches, fast jumps, reverse cursors and filled windows are identical to hot rows", async t => {
+  const f = await setup(t, 1261);
+  f.sqlite.exec("UPDATE posts SET title='드문 ABC' WHERE id IN (3,6,701,702)");
+  const queries = ["target=all&view=list&q=드문", "target=all&view=list&q=드문&seek=3",
+    "target=all&view=list&q=테스트&seek=5", "target=all&view=list&q=없음&seek=5",
+    "target=all&view=list&q=드문&sort=upvotes&seek=2", "target=game-news&view=list&q=드문&seek=2"];
+  const second = await f.archive(queries[1].replace("seek=3", "seek=2"));
+  assert.ok(second.body.pagination.previous_cursor);
+  queries.push(queries[0] + "&cursor=" + encodeURIComponent(second.body.pagination.previous_cursor));
+  const expected = [];
+  for (const query of queries) {
+    const r = await f.archive(query);
+    assert.equal(r.status, 200);
+    expected.push(r.body);
+  }
+  for (let i = 1; i <= 1152; i += 32) {
+    for (let k = 0; k < 2; k++) f.pack(Array.from({ length: 16 }, (_, n) => i + k + n * 2));
+  }
+  for (const [i, query] of queries.entries()) {
+    const r = await f.archive(query);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.posts, expected[i].posts);
+    assert.deepEqual(r.body.pagination, expected[i].pagination);
+  }
+  assert.ok(f.reads.every(n => n < 40));
+});
+
+test("v2 missing unrelated data never yields false empty or leaks a mixed block", async t => {
+  const f = await setup(t);
+  const key = f.pack([1, 3, 5]);
+  f.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=5");
+  assert.deepEqual((await f.archive("target=all&q=테스트%205%20—")).body.posts, []);
+  f.reads.length = 0;
+  f.target.prepare("DELETE FROM post_documents WHERE digest=?").run(key);
+  for (const ok of ["target=all", "target=all&q=없음&subject=다른말머리", "target=game-news&q=없음"]) {
+    assert.equal((await f.archive(ok)).status, 200);
+  }
+  assert.deepEqual(f.reads, []);
+  for (const fail of ["target=all&q=없음", "target=all&q=테스트%201%20", "target=all&page=3"]) {
+    const response = await f.archive(fail);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  }
+});
 
 test("public order, mixed pages and exact filters are identical, reading only visible older rows", async t => {
   const f = await setup(t);

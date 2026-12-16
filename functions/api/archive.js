@@ -1,5 +1,5 @@
 import { rankStateSql, readRankedPage } from "../_archive-rank.js";
-import { hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
+import { hydratePosts, matchArchivedTitles, PostArchiveUnavailable } from "../_post-archive.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
@@ -116,7 +116,7 @@ function normalizeMinimum(rawValue) {
 
 function normalizeSearch(rawValue) {
   const value = (rawValue ?? "").trim();
-  return Array.from(value).length <= MAX_SEARCH_LENGTH &&
+  return !value.includes("\0") && Array.from(value).length <= MAX_SEARCH_LENGTH &&
     new TextEncoder().encode(`%${escapeLike(value)}%`).length <= MAX_LIKE_PATTERN_BYTES
     ? value : null;
 }
@@ -218,7 +218,7 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) 
   }
 
   if (query) {
-    clauses.push("(title LIKE ? ESCAPE '\\' OR original_title LIKE ? ESCAPE '\\')");
+    clauses.push("(post_url GLOB 'd1p2:*' OR title LIKE ? ESCAPE '\\' OR original_title LIKE ? ESCAPE '\\')");
     bindings.push(`%${escapeLike(query)}%`, `%${escapeLike(query)}%`);
   }
 
@@ -477,7 +477,7 @@ function makeCursor(direction, page, row, sort, signature, inclusive = false) {
 // a page fills early, retain the unused suffix for the next window. Fetch
 // only its missing tail, from the last key actually read. This also works
 // when a window has no matches or exactly pageSize matches.
-async function seekFiltered({ rows, limit, statement, sort, page, pageSize, signature, seek, direction }) {
+async function seekFiltered({ rows, limit, read, sort, page, pageSize, signature, seek, direction }) {
   let exhausted = rows.length < limit;
   const starts = {};
   let boundary;
@@ -486,7 +486,7 @@ async function seekFiltered({ rows, limit, statement, sort, page, pageSize, sign
     if (!exhausted && rows.length < MAX_SCAN_ROWS && matches.length <= pageSize) {
       const need = MAX_SCAN_ROWS - rows.length;
       const after = { direction, key: cursorKeyForRow(rows.at(-1), sort) };
-      const more = (await statement(after, need).all()).results;
+      const more = await read(after, need);
       exhausted = more.length < need;
       rows = rows.concat(more);
       matches = rows.filter(row => Number(row.matches_filter ?? 1) === 1);
@@ -498,7 +498,7 @@ async function seekFiltered({ rows, limit, statement, sort, page, pageSize, sign
     rows = rows.slice(used);
     if (!rows.length) {
       const after = { direction, key: cursorKeyForRow(boundary, sort) };
-      rows = (await statement(after, MAX_SCAN_ROWS).all()).results;
+      rows = await read(after, MAX_SCAN_ROWS);
       exhausted = rows.length < MAX_SCAN_ROWS;
     }
   }
@@ -1189,10 +1189,13 @@ export async function onRequestGet(context) {
       await storePublicCache(metadataCache, metadataKey, jsonResponse(metadata), context);
     }
     let postRows = (requestedPostResult.results ?? []).slice(shallowSkip);
+    if (query) await matchArchivedTitles(postRows, postStore, query);
     let jumpStarts;
     let seekBoundary;
     if (filteredMode && (seek || firstLimit < candidateLimit)) {
-      const result = await seekFiltered({ rows: postRows, limit: firstLimit, statement: filterStatement,
+      const read = async (after, limit) =>
+        matchArchivedTitles((await filterStatement(after, limit).all()).results, postStore, query);
+      const result = await seekFiltered({ rows: postRows, limit: firstLimit, read,
         sort, page, pageSize, signature, seek, direction });
       page = result.page;
       offset = (page - 1) * pageSize;
