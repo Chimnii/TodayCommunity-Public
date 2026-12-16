@@ -1,5 +1,5 @@
 import { rankStateSql, readRankedPage } from "../_archive-rank.js";
-import { hydratePosts, matchArchivedTitles, PostArchiveUnavailable } from "../_post-archive.js";
+import { archivedTitleMatcher, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
@@ -1194,12 +1194,12 @@ export async function onRequestGet(context) {
       await storePublicCache(metadataCache, metadataKey, jsonResponse(metadata), context);
     }
     let postRows = (requestedPostResult.results ?? []).slice(shallowSkip);
-    if (query) await matchArchivedTitles(postRows, postStore, query);
+    const matchTitles = archivedTitleMatcher(postStore, query, seek);
+    if (query) await matchTitles(postRows);
     let jumpStarts;
     let seekBoundary;
     if (filteredMode && (seek || firstLimit < candidateLimit)) {
-      const read = async (after, limit) =>
-        matchArchivedTitles((await filterStatement(after, limit).all()).results, postStore, query);
+      const read = async (after, limit) => matchTitles((await filterStatement(after, limit).all()).results);
       const result = await seekFiltered({ rows: postRows, limit: firstLimit, read,
         sort, page, pageSize, signature, seek, direction });
       page = result.page;

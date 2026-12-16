@@ -120,6 +120,36 @@ test("v2 sparse searches, fast jumps, reverse cursors and filled windows are ide
   assert.ok(f.reads.every(n => n < 40));
 });
 
+test("one sparse jump reuses a verified pack but rechecks each post and each new request", async t => {
+  const f = await setup(t, 1261);
+  f.sqlite.exec("UPDATE posts SET title='특별한 제목' WHERE id IN (1,601,1201)");
+  const key = f.pack([1, 601, 1201]);
+  const query = "target=all&view=list&q=특별한&seek=3";
+  const page = await f.archive(query);
+  assert.equal(page.status, 200);
+  assert.deepEqual(page.body.posts.map(row => row.post_id), [1]);
+  assert.deepEqual(f.reads, [1]);
+  f.sqlite.exec("UPDATE posts SET external_post_id='unexpected' WHERE id=1");
+  const broken = await f.archive(query);
+  assert.equal(broken.status, 503);
+  assert.equal(broken.headers.get("cache-control"), "no-store");
+  assert.deepEqual(f.reads, [1, 1]);
+  f.sqlite.exec("UPDATE posts SET status='hidden' WHERE id=1");
+  assert.deepEqual((await f.archive(query)).body.posts, []);
+  f.target.prepare("DELETE FROM post_documents WHERE digest=?").run(key);
+  assert.equal((await f.archive(query)).status, 503);
+  assert.deepEqual(f.reads, [1, 1, 1, 1]);
+});
+
+test("oversized groups are rechecked without occupying the request's small pack cache", async t => {
+  const f = await setup(t, 650);
+  f.sqlite.exec("UPDATE posts SET summary=printf('%05000d', 1) WHERE id=1");
+  f.pack([1, 601]);
+  const page = await f.archive("target=all&view=list&q=없음&seek=2");
+  assert.equal(page.status, 200);
+  assert.deepEqual(f.reads, [1, 1]);
+});
+
 test("v2 missing unrelated data never yields false empty or leaks a mixed block", async t => {
   const f = await setup(t);
   const key = f.pack([1, 3, 5]);

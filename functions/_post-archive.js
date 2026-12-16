@@ -31,7 +31,7 @@ async function verify(data, digest) {
         || (tuple[3] !== null && typeof tuple[3] !== "string")) throw new PostArchiveUnavailable();
     records.set(tuple[0], tuple);
   }
-  return { version: 2, get(id) {
+  return { version: 2, reusable: records.size > 1 && bytes.length <= 4096, get(id) {
     const tuple = records.get(id);
     if (!tuple) throw new PostArchiveUnavailable();
     const doc = { post_id: id, external_post_id: tuple[1], archive_key: value.a, source_key: value.s };
@@ -50,6 +50,10 @@ function validate(doc) {
 }
 
 export async function hydratePosts(rows, store, archiveKey) {
+  await hydrate(rows, store, archiveKey);
+}
+
+async function hydrate(rows, store, archiveKey, verified) {
   const pending = rows.filter(row => typeof row.post_url === "string"
     && (row.post_url.startsWith(PREFIX) || row.post_url.startsWith(PACK)));
   if (!pending.length) return;
@@ -57,19 +61,23 @@ export async function hydratePosts(rows, store, archiveKey) {
     const keys = [...new Set(pending.map(row => row.post_url.slice(PREFIX.length)))];
     if (!store || pending.length > 512 || keys.some(key => !KEY.test(key))) throw new PostArchiveUnavailable();
     const docs = new Map();
-    for (let i = 0; i < keys.length; i += 128) {
-      const part = keys.slice(i, i + 128);
+    const missing = verified ? keys.filter(key => !verified.has(key)) : keys;
+    for (let i = 0; i < missing.length; i += 128) {
+      const part = missing.slice(i, i + 128);
       const result = await store.prepare(
         "SELECT digest,data FROM post_documents WHERE digest IN (SELECT value FROM json_each(?))"
       ).bind(JSON.stringify(part)).all();
       if (result?.results?.length !== part.length) throw new PostArchiveUnavailable();
       await Promise.all(result.results.map(async ({ digest, data }) => {
-        docs.set(digest, await verify(data, digest));
+        const group = await verify(data, digest);
+        docs.set(digest, group);
+        if (verified && group.reusable && verified.size < 512) verified.set(digest, group);
       }));
     }
     const checked = pending.map(row => {
       const packed = row.post_url.startsWith(PACK);
-      const group = docs.get(row.post_url.slice(PREFIX.length));
+      const key = row.post_url.slice(PREFIX.length);
+      const group = docs.get(key) ?? verified?.get(key);
       if (group?.version !== (packed ? 2 : 1)) throw new PostArchiveUnavailable();
       const id = row.post_id ?? row.cursor_id;
       const doc = group.get(id);
@@ -98,14 +106,21 @@ function fold(value) {
   return (value ?? "").replace(/[A-Z]/g, c => c.toLowerCase());
 }
 
-export async function matchArchivedTitles(rows, store, query) {
-  if (!query) return rows;
-  const selected = rows.filter(row => Number(row.matches_filter) === 1 && row.post_url?.startsWith(PACK));
-  if (!selected.length) return rows;
-  await hydratePosts(selected, store);
+// One search request may cross several windows of the same immutable packs,
+// particularly when sorted by votes or comments. Keep at most 2 MiB of
+// encoded packs per request. Each row still needs its own visibility and
+// identity checks, including when a previous window saw the document.
+export function archivedTitleMatcher(store, query, seek) {
+  if (!query) return rows => rows;
+  const verified = seek ? new Map() : null;
   const needle = fold(query);
-  for (const row of selected) {
-    if (!fold(row.title).includes(needle) && !fold(row.original_title).includes(needle)) row.matches_filter = 0;
-  }
-  return rows;
+  return async rows => {
+    const selected = rows.filter(row => Number(row.matches_filter) === 1 && row.post_url?.startsWith(PACK));
+    if (!selected.length) return rows;
+    await hydrate(selected, store, undefined, verified);
+    for (const row of selected) {
+      if (!fold(row.title).includes(needle) && !fold(row.original_title).includes(needle)) row.matches_filter = 0;
+    }
+    return rows;
+  };
 }
