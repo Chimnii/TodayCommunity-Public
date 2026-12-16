@@ -33,6 +33,14 @@ _RECEIVED = """(
     OR instr(coalesce(r.decisions,''),printf('~%02x',CAST(j.value->>'external_post_id' AS INTEGER)%256))>0
 )"""
 
+# An archived (including hidden) post is the durable publication record. The
+# preflight may have run just before the curator committed that post and
+# drained the approved entry, so check the unique key again inside each write.
+_UNPUBLISHED = """NOT EXISTS (
+    SELECT 1 FROM posts p WHERE p.source_key=?1
+      AND p.external_post_id=j.value->>'external_post_id'
+)"""
+
 
 def pending_titles(client, source, now, limit):
     # Mixed generations use exactly the original queue ordering. Carrying the
@@ -67,7 +75,9 @@ _STAGE_TITLES = f"""
       AND NOT EXISTS (
         SELECT 1 FROM dc_curation_queue q WHERE q.source_key=?1
           AND q.external_post_id=j.value->>'external_post_id'
-    ) GROUP BY CAST(b.key AS INTEGER)
+      )
+      AND {_UNPUBLISHED}
+    GROUP BY CAST(b.key AS INTEGER)
     ON CONFLICT(source_key,block_id) DO UPDATE SET
       entries=json_patch(dc_pending_titles.entries,excluded.entries)
 """
@@ -139,11 +149,12 @@ def stage_observations(client, target, posts, checked_at):
                 SELECT ?, value->>'external_post_id',
                        CASE WHEN value->>'qualifies_by'='none' THEN 'title' ELSE 'body' END,
                        value, ? FROM json_each(?) AS j
-                WHERE value->>'qualifies_by'!='none' OR NOT EXISTS (
+                WHERE {_UNPUBLISHED}
+                  AND (value->>'qualifies_by'!='none' OR NOT EXISTS (
                     SELECT 1 FROM dc_title_receipts r WHERE r.source_key=?1
                     AND r.block_id=CAST(j.value->>'external_post_id' AS INTEGER)/256
                     AND {_RECEIVED}
-                )
+                ))
                 ON CONFLICT(source_key,external_post_id) DO UPDATE
                 SET stage='body', payload=excluded.payload, available_at=excluded.available_at, attempts=0
                 WHERE excluded.stage='body' AND dc_curation_queue.stage IN ('title','selected','skipped')

@@ -383,6 +383,29 @@ class CrawlCycleTests(unittest.TestCase):
         self.assertEqual([x["external_post_id"] for x in pending_titles(client, target.key, stamp, 10)],
                          ["252", "253", "259", "260", "261"])
 
+    def test_staging_checks_for_publications_after_the_page_preflight(self):
+        from crawler.dc_curation import pending_titles, stage_observations
+        client = RecordingSqliteClient()
+        target = get_target("dcinside-singularity")
+        stamp = "2026-12-12T03:00:00Z"
+        settings = config()
+        CrawlCycle(target=target, config=settings, runtime=runtime(settings),
+                   client=client, fetcher=MappingFetcher({}), cycle_started_at=FIXED_NOW)
+        posts = [post(n, stamp, 0 if n % 2 else 8).__dict__ for n in range(100, 108)]
+        upsert_posts(client, target, posts[:6], stamp)
+        client.sql_queries.clear()
+        with patch("crawler.dc_curation._prior_observations", return_value=(set(), {})):
+            stage_observations(client, target, posts, stamp)
+        self.assertEqual(len(client.sql_queries), 2)
+        for sql in client.sql_queries:
+            plan = client.connection.execute("EXPLAIN QUERY PLAN " + sql, [target.key, stamp, "[]"])
+            self.assertTrue(any("SEARCH p USING COVERING INDEX" in detail and
+                                "source_key=? AND external_post_id=?" in detail
+                                for *_, detail in plan))
+        self.assertEqual(client.query("SELECT external_post_id FROM dc_curation_queue"),
+                         [{"external_post_id": "106"}])
+        self.assertEqual([r["external_post_id"] for r in pending_titles(client, target.key, stamp, 10)], ["107"])
+
     def test_dense_lookup_caps_lexical_collisions_and_uses_exact_fallback(self):
         from crawler.dc_curation import _prior_observations
         client = RecordingSqliteClient()
