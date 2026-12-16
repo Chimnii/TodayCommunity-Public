@@ -231,6 +231,11 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) 
           AND selected_topic.archive_key = posts.archive_key
           AND (
             EXISTS (
+              SELECT 1 FROM community_topic_results AS classified
+              JOIN community_topic_profiles AS profile ON profile.id = classified.profile_id
+              WHERE classified.post_id = posts.id AND profile.archive_key = posts.archive_key
+                AND selected_topic.id IN (classified.topic_1, classified.topic_2, classified.topic_3)
+            ) OR EXISTS (
               SELECT 1 FROM community_post_topic_analyses AS analysis
               WHERE analysis.post_id = posts.id AND analysis.archive_key = posts.archive_key
                 AND selected_topic.id IN (analysis.topic_1, analysis.topic_2, analysis.topic_3)

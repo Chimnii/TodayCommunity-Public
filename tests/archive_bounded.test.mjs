@@ -819,14 +819,43 @@ test("topic filter joins current ordered slots and legacy assignments by post ID
         CASE WHEN id>=654 THEN 2 END FROM posts WHERE id>651;
     UPDATE posts SET status='hidden' WHERE id=655;
     UPDATE posts SET upvotes=10 WHERE id>=651;`);
+  const upgrade = await readFile(new URL("../cloudflare/migrations/041_topic_results.sql", import.meta.url), "utf8");
+  data.sqlite.exec(upgrade);
+  data.sqlite.exec(upgrade);
+  data.sqlite.exec(`
+    INSERT INTO community_topic_profiles VALUES(10,'dcinside-singularity','v2','m');
+    INSERT INTO community_topic_profiles VALUES(20,'dcinside-agent-stack','v2','m');
+    INSERT INTO community_topic_results VALUES(650,10,zeroblob(32),1756684800,2,NULL,NULL);
+    INSERT INTO community_topic_results VALUES(649,10,zeroblob(32),1756684800,1,2,NULL);
+    INSERT INTO community_topic_results VALUES(648,10,zeroblob(32),1756684800,1,3,2);
+    INSERT INTO community_topic_results VALUES(647,10,zeroblob(32),1756684800,2,NULL,NULL);
+    UPDATE posts SET status='hidden' WHERE id=647;
+    UPDATE posts SET upvotes=10 WHERE id BETWEEN 648 AND 650;`);
+  assert.equal(data.sqlite.prepare("SELECT assigned_at FROM community_topic_assignments WHERE post_id=650")
+    .get().assigned_at, "2025-09-01T00:00:00Z");
+  for (const values of ["651,20,zeroblob(32),1,1,NULL,NULL", "652,10,zeroblob(32),1,1,NULL,NULL",
+    "646,10,zeroblob(31),1,1,NULL,NULL", "646,10,zeroblob(32),1,1,NULL,1"]) {
+    assert.throws(() => data.sqlite.exec("INSERT INTO community_topic_results VALUES(" + values + ")"));
+  }
+  assert.throws(() => data.sqlite.exec("UPDATE community_topic_profiles SET model_id='changed'"));
+  assert.throws(() => data.sqlite.exec(
+    "INSERT OR REPLACE INTO community_topic_profiles VALUES(10,'dcinside-singularity','new','m')"));
   for (const sort of ["upvotes", "created_at", "comments"]) {
     const { body } = await request(data, `topic=2&sort=${sort}`);
-    assert.deepEqual(body.posts.map(p => p.post_id).sort(), [651,652,653,654]);
+    const ids = body.posts.map(p => p.post_id);
+    // ID 650 has zero comments and intentionally falls in the second scan.
+    if (sort === "comments") {
+      assert.ok(!ids.includes(650));
+      const params = new URLSearchParams({ topic: "2", sort, cursor: body.pagination.next_cursor });
+      ids.push(...(await request(data, params.toString())).body.posts.map(p => p.post_id));
+    }
+    assert.deepEqual(ids.sort(), [648,649,650,651,652,653,654]);
     const stmt = data.queries.findLast(q => q.sql.includes("WITH candidates"));
     const plan = data.sqlite.prepare(`EXPLAIN QUERY PLAN ${stmt.sql}`).all(...stmt.values);
     assert.ok(plan.some(r => /SEARCH analysis USING INTEGER PRIMARY KEY/i.test(r.detail)));
+    assert.ok(plan.some(r => /SEARCH classified USING INTEGER PRIMARY KEY/i.test(r.detail)));
     assert.ok(plan.some(r => /SEARCH selected_post_topic USING/i.test(r.detail)));
-    assert.ok(plan.every(r => !/SCAN (analysis|selected_post_topic)/i.test(r.detail)));
+    assert.ok(plan.every(r => !/SCAN (analysis|selected_post_topic|classified|profile)/i.test(r.detail)));
   }
   assert.throws(() => data.sqlite.exec("UPDATE community_post_topic_analyses SET topic_3=topic_1 WHERE post_id=652"));
   assert.throws(() => data.sqlite.exec("UPDATE community_post_topic_analyses SET topic_3=98 WHERE post_id=652"));
