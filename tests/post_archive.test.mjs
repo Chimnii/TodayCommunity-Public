@@ -62,6 +62,35 @@ async function setup(t, count = 76) {
   return { ...f, archive, hidden, move, pack, reads, target };
 }
 
+test("compact and legacy posts return identical lists, search results and favorites", async t => {
+  const f = await setup(t);
+  const base = "https://gall.dcinside.com/mgallery/board/view/?id=thesingularity&no=1&page=12";
+  f.sqlite.prepare("UPDATE posts SET post_url=?,fetched_at=last_seen_at WHERE id=1").run(base);
+  f.sqlite.exec("INSERT INTO shared_favorites(post_id) VALUES(1)");
+  const queries = ["target=all", "target=dcinside-singularity", "target=all&q=테스트%201", "target=all&subject=정보"];
+  const before = [];
+  for (const query of queries) before.push((await f.archive(query)).body.posts);
+  const saved = (await favorites(f)).body.posts;
+  assert.equal(saved[0].post_url, base);
+  f.sqlite.exec("UPDATE posts SET first_seen_s=unixepoch(first_seen_at),first_seen_at='',fetched_at='=',post_url='dc1:s:12' WHERE id=1");
+  for (const [i, query] of queries.entries()) {
+    const result = await f.archive(query);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body.posts, before[i]);
+    assert.ok(!JSON.stringify(result.body).includes("first_seen_s"));
+  }
+  assert.deepEqual((await favorites(f)).body.posts, saved);
+  assert.deepEqual(f.reads, []);
+  const rep = {external_post_id: "42", post_url: "dc1:a:1"};
+  await hydratePosts([rep]);
+  assert.equal(rep.post_url, "https://gall.dcinside.com/mgallery/board/view/?id=ai_utilize&no=42&page=1");
+  for (const post of [{post_url: "dc1:s:1", external_post_id: "1&no=2"},
+                      {post_url: "dc1:s:abc", external_post_id: "42"},
+                      {first_seen_at: "", first_seen_s: 1.1}]) {
+    await assert.rejects(hydratePosts([post]), PostArchiveUnavailable);
+  }
+});
+
 test("v2 title search keeps literal LIKE, original titles, Korean, emoji, scores and favorites", async t => {
   const f = await setup(t);
   f.sqlite.exec("UPDATE posts SET title='한글 🏆 aB%_z\\c',original_title='À BC 東京' WHERE id=2");

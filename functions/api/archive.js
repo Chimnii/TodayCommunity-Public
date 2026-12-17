@@ -1103,7 +1103,7 @@ export async function onRequestGet(context) {
     const columns = `archive_key, source_key, external_post_id, subject, title, post_url,
       original_title, summary, publisher, content_kind, evidence_level,
       created_at, created_at_raw, created_at_basis, created_at_precision, first_published_at,
-      upvotes, comments, qualifies_by, fetched_at, first_seen_at, last_seen_at,
+      upvotes, comments, qualifies_by, fetched_at, first_seen_at, first_seen_s, last_seen_at,
       status, id AS cursor_id`;
     let batchResults;
     let rankedRevision;

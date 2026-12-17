@@ -51,6 +51,23 @@ function validate(doc) {
 
 export async function hydratePosts(rows, store, archiveKey) {
   await hydrate(rows, store, archiveKey);
+  // Keep the storage-only fields out of JSON, including mixed and saved lists.
+  for (const row of rows) {
+    const seconds = row.first_seen_s;
+    delete row.first_seen_s;
+    if (seconds != null) {
+      if (!Number.isSafeInteger(seconds) || seconds < -62135596800 || seconds > 253402300799
+          || row.first_seen_at !== "") throw new PostArchiveUnavailable();
+      row.first_seen_at = new Date(seconds * 1000).toISOString().replace(".000Z", "Z");
+    }
+    if (row.fetched_at === "=") row.fetched_at = row.last_seen_at;
+    if (typeof row.post_url === "string" && row.post_url.startsWith("dc1:")) {
+      const match = /^dc1:([sa]):([1-9][0-9]{0,7})$/u.exec(row.post_url);
+      if (!match || !/^[1-9][0-9]{0,17}$/u.test(row.external_post_id)) throw new PostArchiveUnavailable();
+      const board = match[1] === "s" ? "thesingularity" : "ai_utilize";
+      row.post_url = `https://gall.dcinside.com/mgallery/board/view/?id=${board}&no=${row.external_post_id}&page=${match[2]}`;
+    }
+  }
 }
 
 async function hydrate(rows, store, archiveKey, verified) {

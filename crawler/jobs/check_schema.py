@@ -51,6 +51,7 @@ REQUIRED_COLUMNS: Dict[str, Tuple[str, ...]] = {
         "comments",
         "fetched_at",
         "first_seen_at",
+        "first_seen_s",
         "last_seen_at",
         "qualifies_by",
         "status",
@@ -511,6 +512,7 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
         "created_at",
         "fetched_at",
         "first_seen_at",
+        "first_seen_s",
         "last_seen_at",
         "created_at_basis",
         "created_at_precision",
@@ -524,12 +526,15 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
                 AND created_at IS strftime('%Y-%m-%dT%H:%M:%SZ', created_at)
               ) THEN 1 ELSE 0 END) AS invalid_created_at,
               SUM(CASE WHEN NOT (
-                length(fetched_at) = 20
-                AND fetched_at IS strftime('%Y-%m-%dT%H:%M:%SZ', fetched_at)
+                (length(fetched_at) = 20 AND fetched_at IS strftime('%Y-%m-%dT%H:%M:%SZ', fetched_at))
+                OR (fetched_at='=' AND first_seen_s IS NOT NULL)
+                OR (fetched_at='' AND post_url GLOB 'd1p[12]:*')
               ) THEN 1 ELSE 0 END) AS invalid_fetched_at,
               SUM(CASE WHEN NOT (
-                length(first_seen_at) = 20
-                AND first_seen_at IS strftime('%Y-%m-%dT%H:%M:%SZ', first_seen_at)
+                (first_seen_s IS NULL AND length(first_seen_at) = 20
+                 AND first_seen_at IS strftime('%Y-%m-%dT%H:%M:%SZ', first_seen_at))
+                OR (first_seen_at='' AND typeof(first_seen_s)='integer'
+                    AND first_seen_s BETWEEN -62135596800 AND 253402300799)
               ) THEN 1 ELSE 0 END) AS invalid_first_seen_at,
               SUM(CASE WHEN NOT (
                 length(last_seen_at) = 20

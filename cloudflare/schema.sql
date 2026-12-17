@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS posts (
   last_seen_at TEXT NOT NULL,
   qualifies_by TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
+  first_seen_s INTEGER,
   UNIQUE(source_key, external_post_id),
   UNIQUE(archive_key, canonical_post_key),
   FOREIGN KEY (source_key) REFERENCES sources(source_key),
