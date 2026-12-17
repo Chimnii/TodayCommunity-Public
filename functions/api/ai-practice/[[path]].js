@@ -3,7 +3,7 @@ import { AuthConfigurationError, resolveAuthIdentity } from "../_auth.js";
 const MAX_LENGTH = 6000;
 const MAX_BODY_BYTES = 48 * 1024;
 const INSTRUCTION_VERSION = "ai-practice-v15-practical-evidence";
-const VALIDITY_VERSION = "ai-validity-v1-2fa5d4a20ab6fef2";
+const VALIDITY_VERSION = "ai-validity-v1-9e5b3042a8af6792";
 const EVENT_ID = /^[A-Za-z0-9._:-]{16,100}$/;
 const normalizeContent = value => typeof value === "string" ? value.replace(/\r\n?/gu, "\n").trim() : null;
 const rows = result => Array.isArray(result?.results) ? result.results : [];
