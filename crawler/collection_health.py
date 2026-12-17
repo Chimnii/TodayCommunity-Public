@@ -11,7 +11,7 @@ from collections.abc import Mapping
 
 STATES = {"success", "failure", "deferred", "critical"}
 AI_SOURCES = {"hermes", "paperclip", "openclaw", "gastown", "pal", "langchain",
-              "simon-willison", "anthropic", "gpters", "latent-space", "massgen"}
+              "simon-willison", "anthropic", "gpters", "latent-space", "massgen", "github-blog"}
 NORMAL_BUDGET_ERRORS = {None, "", "Source request budget exhausted", "Discovery deadline exhausted"}
 HOT_TIME_STOPS = {"cycle_deadline", "hot_deadline", "request_timeout_budget"}
 

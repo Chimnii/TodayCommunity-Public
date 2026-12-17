@@ -929,6 +929,10 @@ INSERT OR IGNORE INTO ai_practice_policy_snapshots VALUES
 INSERT OR IGNORE INTO ai_practice_policy_state
  SELECT 1, policy_revision, policy_hash, created_at FROM ai_practice_policy_snapshots WHERE policy_revision = 1;
 
+-- GitHub's mixed feed is restricted to dated AI & ML articles by the reader.
+INSERT OR IGNORE INTO sources (source_key,archive_key,site_name,board_name,board_url) VALUES
+ ('ai-practice-github-blog','ai-practice','github-blog','GitHub Blog','https://blog.github.com/feed/');
+
 CREATE TABLE IF NOT EXISTS ai_practice_queue (
  item_id TEXT PRIMARY KEY,
  source_key TEXT NOT NULL REFERENCES sources(source_key),
