@@ -419,7 +419,7 @@ class PipelineBudgetTests(unittest.TestCase):
         posts = [post(index, "2026-07-14T00:00:00Z") for index in range(100, 88, -1)]
         with self.assertRaises(D1BudgetExceeded):
             cycle._commit_finalized_page(posts)
-        self.assertEqual(len(client.query("SELECT id FROM posts")), 6)
+        self.assertEqual(len(client.query("SELECT id FROM posts")), 7)
         self.assertEqual(client.query("SELECT * FROM coverage_intervals"), [])
         self.assertEqual(cycle.coverage, [])
 

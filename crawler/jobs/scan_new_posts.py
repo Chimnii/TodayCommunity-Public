@@ -18,6 +18,7 @@ from crawler.archive_stats import (
     stats_mutation_statements,
 )
 from crawler.config import get_env, get_required_env, is_truthy
+from crawler.post_fields import compact_post_url
 from crawler.dc_curation import CURATED_SOURCES, stage_observations
 from crawler.d1 import (
     D1Client,
@@ -54,8 +55,8 @@ BLOCKED_HTML_HINTS = (
     ('class="g-recaptcha"', "captcha challenge"),
     ('id="captcha"', "captcha challenge"),
 )
-POST_UPSERT_BOUND_PARAMETERS = 16
-POST_UPSERT_SHARED_PARAMETERS = 1
+POST_UPSERT_BOUND_PARAMETERS = 13
+POST_UPSERT_SHARED_PARAMETERS = 2
 MAX_D1_BOUND_PARAMETERS = 100
 POSTS_PER_UPSERT = (
     MAX_D1_BOUND_PARAMETERS - POST_UPSERT_SHARED_PARAMETERS
@@ -418,7 +419,8 @@ def _refresh_search_page(client, target, posts, checked_at):
     assignments = ", ".join(f"{name} = json_extract(i.fields, '$.{name}')" for name in _CONTENT_FIELDS)
     update = (f"""
         WITH incoming(key, fields) AS (VALUES {content_values})
-        UPDATE posts SET {assignments}, fetched_at = ?, last_seen_at = ?
+        UPDATE posts SET {assignments},
+            fetched_at = CASE WHEN posts.first_seen_s IS NULL THEN ? ELSE '=' END, last_seen_at = ?
         FROM incoming AS i WHERE changes() = 1
           AND posts.archive_key = ? AND posts.canonical_post_key = i.key
         RETURNING id
@@ -443,15 +445,18 @@ def upsert_posts(
         for post in observed_chunk:
             key = str(post["external_post_id"]).strip()
             distinct[key] = {**post, "subject": distinct.get(key, post)["subject"]}
-        chunk = list(distinct.values())
+        chunk = [dict(post, stored_url=compact_post_url(target.key, key, post["post_url"]))
+                 for key, post in distinct.items()]
+        # UTC seconds are canonicalized before binding. Share the observation
+        # across the batch. The first clock is immutable on every update path.
         value_clause = ",\n              ".join(
             """(
                 ?, (SELECT archive_key FROM target_archive), ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, '=', '', ?2, ?, CAST(strftime('%s', ?2) AS INTEGER)
               )"""
             for _ in chunk
         )
-        params = [target.archive_key]
+        params = [target.archive_key, checked_at]
         canonical_keys = []
         for post in chunk:
             external_post_id = str(post["external_post_id"]).strip()
@@ -471,7 +476,7 @@ def upsert_posts(
                     target.key,
                     canonical_key,
                     external_post_id,
-                    post["post_url"],
+                    post["stored_url"],
                     post["subject"],
                     post["title"],
                     created_at,
@@ -480,9 +485,6 @@ def upsert_posts(
                     created_at_precision,
                     post["upvotes"],
                     post["comments"],
-                    checked_at,
-                    checked_at,
-                    checked_at,
                     post["qualifies_by"],
                 ]
             )
@@ -490,18 +492,18 @@ def upsert_posts(
         # additive migration keep the empty default instead of being backfilled
         # by routine metric refreshes.
         upsert_sql = f"""
-            WITH target_archive(archive_key) AS (VALUES (?)),
+            WITH target_archive(archive_key, observed_at) AS (VALUES (?, ?)),
             incoming(source_key, archive_key, canonical_post_key, external_post_id,
               post_url, subject, title, created_at, created_at_raw,
               created_at_basis, created_at_precision, upvotes, comments,
-              fetched_at, first_seen_at, last_seen_at, qualifies_by) AS (
+              fetched_at, first_seen_at, last_seen_at, qualifies_by, first_seen_s) AS (
               VALUES {value_clause}
             )
             INSERT INTO posts (
               source_key, archive_key, canonical_post_key, external_post_id,
               post_url, subject, title, created_at, created_at_raw,
               created_at_basis, created_at_precision, upvotes, comments,
-              fetched_at, first_seen_at, last_seen_at, qualifies_by
+              fetched_at, first_seen_at, last_seen_at, qualifies_by, first_seen_s
             ) SELECT * FROM incoming
             WHERE NOT EXISTS (
               SELECT 1 FROM posts AS current
@@ -535,7 +537,7 @@ def upsert_posts(
               created_at_precision = excluded.created_at_precision,
               upvotes = excluded.upvotes,
               comments = excluded.comments,
-              fetched_at = excluded.fetched_at,
+              fetched_at = CASE WHEN posts.first_seen_s IS NULL THEN excluded.last_seen_at ELSE '=' END,
               last_seen_at = excluded.last_seen_at,
               qualifies_by = excluded.qualifies_by,
               status = 'active'
@@ -547,12 +549,12 @@ def upsert_posts(
         heartbeat_placeholders = ", ".join("?" for _ in canonical_keys)
         heartbeat_sql = f"""
             UPDATE posts
-            SET fetched_at = ?,
+            SET fetched_at = CASE WHEN first_seen_s IS NULL THEN ? ELSE '=' END,
                 last_seen_at = ?
             WHERE archive_key = ?
               AND canonical_post_key IN ({heartbeat_placeholders})
               AND (
-                fetched_at IS NOT ?
+                fetched_at IS NOT CASE WHEN first_seen_s IS NULL THEN ? ELSE '=' END
                 OR last_seen_at IS NOT ?
               )
             """
@@ -660,7 +662,7 @@ def _observation_stats_statements(target, posts, canonical_keys, checked_at):
 
 def _observed_update_statements(archive_key, posts, canonical_keys, checked_at):
     # Reuse one bound value for each field in the predicate and SET clause.
-    # A chunk holds at most six keys. Probing their unique index directly
+    # A chunk holds at most seven keys. Probing their unique index directly
     # avoids materializing four copies of the same observations for UPDATE FROM.
     items = dict(zip(canonical_keys, posts))
     columns = ("upvotes", "comments", *_CONTENT_FIELDS)
@@ -673,13 +675,22 @@ def _observed_update_statements(archive_key, posts, canonical_keys, checked_at):
         keys.append(ref)
         for name in columns:
             params.append(post[name])
-            cases[name].append(f"WHEN {ref} THEN ?{len(params)}")
+            value = f"?{len(params)}"
+            if name == "post_url" and post["stored_url"] != post[name]:
+                # A repeat visit alone must not rewrite a full legacy link.
+                # A restored or newly inserted compact link stays compact.
+                params.append(post["stored_url"])
+                token = f"?{len(params)}"
+                value = (f"CASE WHEN first_seen_s IS NOT NULL OR post_url IS {token} "
+                         f"THEN {token} ELSE {value} END")
+            cases[name].append(f"WHEN {ref} THEN {value}")
     incoming = {name: f"CASE canonical_post_key {' '.join(parts)} END"
                 for name, parts in cases.items()}
 
     def update(names, predicate):
         assignments = ", ".join(f"{name} = {incoming[name]}" for name in names)
-        return (f"""UPDATE posts SET {assignments}, fetched_at = ?2, last_seen_at = ?2
+        return (f"""UPDATE posts SET {assignments},
+                    fetched_at = CASE WHEN first_seen_s IS NULL THEN ?2 ELSE '=' END, last_seen_at = ?2
                     WHERE archive_key = ?1 AND canonical_post_key IN ({', '.join(keys)})
                       AND ({predicate})""", params)
 

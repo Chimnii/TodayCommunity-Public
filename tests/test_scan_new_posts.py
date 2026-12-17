@@ -11,6 +11,7 @@ from unittest.mock import patch
 from urllib import error
 
 from crawler.parsers.dcinside import DcinsidePost
+from crawler.post_fields import compact_post_url, expand_post_fields, expand_post_url
 from crawler.jobs.scan_new_posts import (
     CrawlBlockedError,
     CrawlTimeoutError,
@@ -546,7 +547,7 @@ class SearchPageRefreshTests(unittest.TestCase):
                              stored.append if seq is self.posts else None)
             self.assert_same()
             if seq is self.posts:
-                self.assertEqual(stored, [6, 6, 6, 2] * 2)
+                self.assertEqual(stored, [7, 7, 6] * 2)
         self.assertEqual(self.new.refreshes, [])
 
     def test_failed_update_rolls_back_the_stats_gate(self):
@@ -806,11 +807,11 @@ class BatchedPostUpsertTests(unittest.TestCase):
         upserts = [next(item for item in batch if "INSERT INTO posts" in item[0]) for batch in client.batches]
         heartbeats = [batch[-1] for batch in client.batches]
         self.assertTrue(all(len(params) <= 100 for batch in client.batches for _, params in batch))
-        self.assertEqual([len(params) for _, params in upserts], [97, 17])
-        self.assertEqual([len(params) for _, params in heartbeats], [11, 6])
+        self.assertEqual([len(params) for _, params in upserts], [93, 15])
+        self.assertEqual([len(params) for _, params in heartbeats], [12, 6])
         self.assertTrue(all("INSERT INTO posts" in sql for sql, _ in upserts))
         self.assertTrue(
-            all("SET fetched_at = ?" in sql for sql, _ in heartbeats)
+            all("SET fetched_at = CASE WHEN first_seen_s IS NULL" in sql for sql, _ in heartbeats)
         )
         self.assertEqual(client.batch_labels, [
             ("stats", "stats", "stats", "stats", "post.upsert",
@@ -935,7 +936,8 @@ class BatchedPostUpsertTests(unittest.TestCase):
             row = client.query("SELECT * FROM posts WHERE external_post_id=?", [post["external_post_id"]])[0]
             for field in ("upvotes", "comments", "title", "created_at_raw", "qualifies_by", "post_url"):
                 self.assertEqual(row[field], post[field])
-            self.assertEqual((row["subject"], row["first_seen_at"], row["last_seen_at"]),
+            self.assertIsInstance(row["first_seen_s"], int)
+            self.assertEqual((row["subject"], expand_post_fields(row)["first_seen_at"], row["last_seen_at"]),
                              (original[0]["subject"], first, later))
         # The same archive timestamp must not suppress a newly found subject.
         extra = {**sample_post(13), "subject": "새 말머리"}
@@ -978,7 +980,9 @@ class BatchedPostUpsertTests(unittest.TestCase):
         self.assertEqual(
             client.query(
                 """
-                SELECT title, upvotes, comments, fetched_at, last_seen_at, status
+                SELECT title, upvotes, comments,
+                       CASE WHEN fetched_at='=' THEN last_seen_at ELSE fetched_at END AS fetched_at,
+                       last_seen_at, status
                 FROM posts
                 WHERE source_key = ? AND external_post_id = ?
                 """,
@@ -1098,11 +1102,60 @@ class BatchedPostUpsertTests(unittest.TestCase):
                 {
                     "canonical_post_key": "dcinside:ai_utilize:7905",
                     "external_post_id": "7905",
-                    "post_url": post_url,
+                    "post_url": "dc1:a:3",
                     "title": "",
                 }
             ],
         )
+
+    def test_legacy_and_compact_clocks_share_all_refresh_paths(self):
+        client = SqliteClient()
+        target = get_target("dcinside-singularity")
+        start = "2026-07-16T00:00:00Z"
+        upsert_source(client, target, start)
+        posts = [sample_post(1), sample_post(2)]
+        upsert_posts(client, target, posts, start)
+        client.query("UPDATE posts SET first_seen_at=?,first_seen_s=NULL,fetched_at=? WHERE id=1", [start, start])
+        for minute, changes in enumerate(({}, {"title":"updated"}, {"upvotes":25}, {"comments":3},
+                                          {"created_at":"2026-07-15T16:00:00Z"}), start=1):
+            stamp = f"2026-07-16T00:0{minute}:00Z"
+            upsert_posts(client, target, [{**p, **changes} for p in posts], stamp)
+            legacy, compact = client.query("SELECT * FROM posts ORDER BY id")
+            self.assertEqual((legacy["first_seen_at"],legacy["fetched_at"]), (start,stamp))
+            self.assertEqual((compact["first_seen_at"],compact["fetched_at"]), ("","="))
+            for row in (legacy, compact):
+                expand_post_fields(row)
+                self.assertEqual((row["first_seen_at"],row["fetched_at"],row["last_seen_at"]), (start,stamp,stamp))
+
+    def test_url_compaction_requires_exact_source_id_and_template(self):
+        url = "https://gall.dcinside.com/mgallery/board/view/?id=thesingularity&no=11&page=21"
+        source = "dcinside-singularity"
+        self.assertEqual(compact_post_url(source, "11", url), "dc1:s:21")
+        self.assertEqual(expand_post_url("dc1:s:21", "11"), url)
+        for key, external, other in [(source, "1", url), ("dcinside-ai-utilize", "11", url),
+                                     (source, "11", url+"&q=keep"), (source, "11", url.replace("21", "01"))]:
+            self.assertEqual(compact_post_url(key, external, other), other)
+        with self.assertRaises(ValueError):
+            expand_post_url("dc1:s:21", "11&page=4")
+
+    def test_repeated_dc_scan_preserves_legacy_url_without_content_writes(self):
+        client = SqliteClient()
+        target = get_target("dcinside-singularity")
+        start = "2026-07-16T00:00:00Z"
+        upsert_source(client, target, start)
+        posts = [dict(sample_post(i), post_url=(
+            f"https://gall.dcinside.com/mgallery/board/view/?id=thesingularity&no={i}&page=21"))
+            for i in range(1, 8)]
+        upsert_posts(client, target, posts, start)
+        client.query("UPDATE posts SET first_seen_s=NULL,first_seen_at=?,fetched_at=?,post_url=? WHERE id=1",
+                     [start, start, posts[0]["post_url"]])
+        client.connection.executescript("""
+            CREATE TRIGGER no_rewrite BEFORE UPDATE OF post_url ON posts
+            BEGIN SELECT RAISE(ABORT, 'unchanged URL'); END;
+        """)
+        upsert_posts(client, target, posts, "2026-07-16T01:00:00Z")
+        self.assertEqual([r["post_url"] for r in client.query("SELECT post_url FROM posts ORDER BY id")],
+                         [posts[0]["post_url"]] + ["dc1:s:21"] * 6)
 
     def test_migrated_board_preserves_same_numbered_legacy_post(self) -> None:
         client = SqliteClient()

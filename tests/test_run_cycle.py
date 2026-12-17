@@ -3574,7 +3574,7 @@ class CrawlCycleTests(unittest.TestCase):
                 enumerate(minutes),
                 key=lambda item: (item[1], 4000 - item[0]),
                 reverse=True,
-            )[:6]
+            )[:7]
         }
         settings = CycleConfig(
             finalization_age_hours=24,
@@ -3597,7 +3597,7 @@ class CrawlCycleTests(unittest.TestCase):
         result = cycle.run()
 
         self.assertEqual(result["status"], "failed")
-        self.assertEqual(result["phases"][0]["hot_persisted_posts"], 6)
+        self.assertEqual(result["phases"][0]["hot_persisted_posts"], 7)
         persisted_ids = {
             item["external_post_id"]
             for item in client.query("SELECT external_post_id FROM posts")
@@ -3646,7 +3646,7 @@ class CrawlCycleTests(unittest.TestCase):
         }
         self.assertEqual(
             persisted_ids,
-            {str(post_id) for post_id in range(5000, 4994, -1)},
+            {str(post_id) for post_id in range(5000, 4993, -1)},
         )
 
     def test_dedicated_hot_post_write_failure_is_not_a_green_partial(self) -> None:
