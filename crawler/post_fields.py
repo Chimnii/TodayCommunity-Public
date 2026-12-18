@@ -22,14 +22,20 @@ def observation_sql(field, table="posts"):
     Keep the compact fetched-at marker and the physical archive placeholder.
     Their ordinary decoders need the effective last observation only.
     """
-    if field not in ("last_seen_at", "fetched_at") or table not in ("p", "posts"):
+    if field not in ("last_seen_at", "fetched_at", "post_url") or table not in ("p", "posts"):
         raise ValueError("Unknown observation column")
     raw = f"{table}.{field}"
     stamp = f"""json_extract((SELECT stamps FROM fm_search_times),'$."' || {table}.id || '"')"""
     marker = f" AND {raw}<>'='" if field == "fetched_at" else ""
+    value = stamp
+    if field == "post_url":
+        # The same post can occur on both pages with different search URLs.
+        # A frame from a clock-only writer has no override for its timestamp.
+        value = f"""coalesce(json_extract((SELECT links FROM fm_search_times),
+            '$."' || {stamp} || '"."' || {table}.id || '"'),{raw})"""
     return f"""CASE WHEN {table}.archive_key='fmkorea-munich'{marker}
               AND {table}.post_url NOT GLOB 'd1p[12]:*'
-              AND {stamp}>{table}.last_seen_at THEN {stamp} ELSE {raw} END"""
+              AND {stamp}>{table}.last_seen_at THEN {value} ELSE {raw} END"""
 
 
 def post_time_key(value: str) -> str:

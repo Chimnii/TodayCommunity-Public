@@ -1,5 +1,5 @@
 import { rankStateSql, readRankedPage } from "../_archive-rank.js";
-import { archivedTitleMatcher, fmObservation, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
+import { archivedTitleMatcher, fmObservation, fmPostLink, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
@@ -634,7 +634,7 @@ async function loadLegacyTopicTrends(db, archiveKey, store) {
                      )
                    )
                    FROM (
-                     SELECT post.id, post.external_post_id, post.title, post.post_url,
+                     SELECT post.id, post.external_post_id, post.title, ${fmPostLink("post")},
                             post.created_at
                      FROM community_topic_snapshot_representatives AS link
                      INNER JOIN posts AS post ON post.id = link.post_id
@@ -1100,12 +1100,13 @@ export async function onRequestGet(context) {
       );
     }
     const requestedPostIndex = batchStatements.length;
-    const baseColumns = `archive_key, source_key, external_post_id, subject, title, post_url,
+    const postColumns = link => `archive_key, source_key, external_post_id, subject, title, ${link},
       original_title, summary, publisher, content_kind, evidence_level,
       created_at, created_at_raw, created_at_basis, created_at_precision, first_published_at,
       upvotes, comments, qualifies_by, fetched_at, first_seen_at, first_seen_s, last_seen_at,
       status, id AS cursor_id`;
-    const columns = `${baseColumns}, ${fmObservation("posts")}`;
+    const baseColumns = postColumns("post_url");
+    const columns = `${postColumns(fmPostLink("posts"))}, ${fmObservation("posts")}`;
     let batchResults;
     let rankedRevision;
     let filterStatement;

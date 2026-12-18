@@ -8,13 +8,24 @@ const FIELDS = ["post_url", "summary", "publisher", "content_kind", "evidence_le
 const PACK_FIELDS = ["title", "original_title", ...FIELDS];
 const encoder = new TextEncoder();
 
-// One uncorrelated map per query branch, evaluated only for FM rows. The
+// Uncorrelated maps per query branch, evaluated only for FM rows. The
 // outer cursor, status and sort predicates still use the primary indexes.
+function fmStamp(table) {
+  if (!["posts", "p", "post"].includes(table)) throw new TypeError("Invalid post alias");
+  return `json_extract((SELECT stamps FROM fm_search_times), '$."' || ${table}.id || '"')`;
+}
+
 export function fmObservation(table) {
-  if (table !== "posts" && table !== "p") throw new TypeError("Invalid post alias");
   return `CASE WHEN ${table}.archive_key='fmkorea-munich' AND ${table}.post_url NOT GLOB 'd1p[12]:*'
-    THEN json_extract((SELECT stamps FROM fm_search_times), '$."' || ${table}.id || '"')
-    END AS fm_observed_at`;
+    THEN ${fmStamp(table)} END AS fm_observed_at`;
+}
+
+export function fmPostLink(table) {
+  const stamp = fmStamp(table);
+  return `CASE WHEN ${table}.archive_key='fmkorea-munich' AND ${table}.post_url NOT GLOB 'd1p[12]:*'
+    AND ${stamp}>${table}.last_seen_at THEN coalesce(json_extract((SELECT links FROM fm_search_times),
+        '$."' || ${stamp} || '"."' || ${table}.id || '"'), ${table}.post_url)
+    ELSE ${table}.post_url END AS post_url`;
 }
 
 export class PostArchiveUnavailable extends Error {

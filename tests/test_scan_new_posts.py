@@ -536,16 +536,19 @@ class SearchPageRefreshTests(unittest.TestCase):
         # canonical index. Test both an install over 052 and fresh DDL.
         db = self.new.connection
         sql_dir = Path(__file__).resolve().parents[1] / "cloudflare" / "migrations"
-        triggers = "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name LIKE 'fm_search_%' ORDER BY 1"
+        triggers = "SELECT name,sql FROM sqlite_schema WHERE type IN ('trigger','view') AND name LIKE 'fm_search_%' ORDER BY 1"
         expected = list(db.execute(triggers))
-        db.executescript("DROP TRIGGER fm_search_leave; DROP TRIGGER fm_search_clear;")
+        db.executescript("DROP VIEW fm_search_times; DROP TABLE fm_search_pages;")
         db.executescript((sql_dir / "052_fm_search_pages.sql").read_text(encoding="utf-8"))
-        upsert_posts(self.new, self.board, self.posts, self.later)
+        self.new.query("""INSERT INTO fm_search_pages(source_key,observed_at,stamps)
+            SELECT ?,?,json_group_object(id,?) FROM posts""", [self.board.key, self.later, self.later])
         frame = self.new.query("SELECT * FROM fm_search_pages")
         for _ in range(2):
             db.executescript((sql_dir / "053_fm_search_seeks.sql").read_text(encoding="utf-8"))
-            self.assertEqual(list(db.execute(triggers)), expected)
             self.assertEqual(self.new.query("SELECT * FROM fm_search_pages"), frame)
+        db.executescript((sql_dir / "054_fm_search_links.sql").read_text(encoding="utf-8"))
+        self.assertEqual(list(db.execute(triggers)), expected)
+        self.assertEqual(self.new.query("SELECT * FROM fm_search_pages"), [dict(frame[0], links="{}")])
         db.executescript("""
             CREATE UNIQUE INDEX idx_posts_archive_canonical ON posts(archive_key,canonical_post_key);
             WITH RECURSIVE ids(i) AS (VALUES(1000) UNION ALL SELECT i+1 FROM ids WHERE i<11000)

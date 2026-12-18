@@ -1,5 +1,5 @@
 import { AuthConfigurationError, resolveAuthIdentity } from "./_auth.js";
-import { fmObservation, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
+import { fmObservation, fmPostLink, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
 
 const MAX_SCAN = 512;
 const PAGE_SIZE = 30;
@@ -43,7 +43,7 @@ async function list(db, params) {
   // without copying and sorting a 512-row temporary table.
   const candidates = await rows(db, `
     SELECT f.id AS favorite_id, f.saved_at, p.id AS post_id,
-      p.archive_key, p.source_key, p.external_post_id, p.title, p.post_url,
+      p.archive_key, p.source_key, p.external_post_id, p.title, ${fmPostLink("p")},
       p.original_title, p.summary, p.publisher, p.content_kind, p.evidence_level,
       p.created_at_raw, p.created_at_basis, p.created_at_precision, p.fetched_at, p.first_seen_at, p.first_seen_s,
       p.subject, p.created_at, p.upvotes, p.comments, p.last_seen_at, ${fmObservation("p")},
