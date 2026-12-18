@@ -8,6 +8,15 @@ const FIELDS = ["post_url", "summary", "publisher", "content_kind", "evidence_le
 const PACK_FIELDS = ["title", "original_title", ...FIELDS];
 const encoder = new TextEncoder();
 
+// One uncorrelated map per query branch, evaluated only for FM rows. The
+// outer cursor, status and sort predicates still use the primary indexes.
+export function fmObservation(table) {
+  if (table !== "posts" && table !== "p") throw new TypeError("Invalid post alias");
+  return `CASE WHEN ${table}.archive_key='fmkorea-munich' AND ${table}.post_url NOT GLOB 'd1p[12]:*'
+    THEN json_extract((SELECT stamps FROM fm_search_times), '$."' || ${table}.id || '"')
+    END AS fm_observed_at`;
+}
+
 export class PostArchiveUnavailable extends Error {
   constructor() { super("Post archive unavailable"); }
 }
@@ -53,6 +62,12 @@ export async function hydratePosts(rows, store, archiveKey) {
   await hydrate(rows, store, archiveKey);
   // Keep the storage-only fields out of JSON, including mixed and saved lists.
   for (const row of rows) {
+    const seen = row.fm_observed_at;
+    delete row.fm_observed_at;
+    if (seen && seen > row.last_seen_at) {
+      row.last_seen_at = seen;
+      if (Object.hasOwn(row, "fetched_at")) row.fetched_at = seen;
+    }
     // The ordered key stays raw in the directory and opaque seek cursors.
     // Only the presentation copy is converted, including topic examples.
     if (typeof row.created_at === "string" && row.created_at.startsWith("U")) {

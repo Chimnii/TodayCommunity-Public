@@ -62,6 +62,45 @@ async function setup(t, count = 76) {
   return { ...f, archive, hidden, move, pack, reads, target };
 }
 
+test("overlapping FM searches retain exact clocks on lists, filters and saved posts", async t => {
+  const f = await setup(t, 20);
+  const first = "2026-11-01T01:02:03Z";
+  const second = "2026-11-01T01:02:10Z";
+  const board = "2026-11-01T01:02:29Z";
+  f.sqlite.exec(`
+    UPDATE posts SET archive_key='fmkorea-munich' WHERE id IN (1,3,4);
+    UPDATE posts SET first_seen_s=unixepoch(first_seen_at),first_seen_at='',fetched_at='=' WHERE id=1;
+    UPDATE posts SET fetched_at='${board}',last_seen_at='${board}' WHERE id=4;
+    UPDATE archive_stats SET active_post_count =
+      (SELECT count(*) FROM posts WHERE posts.archive_key = archive_stats.archive_key);
+    INSERT INTO shared_favorites(post_id) VALUES(1),(3),(4);
+  `);
+  const put = f.sqlite.prepare("INSERT INTO fm_search_pages VALUES(?,?,?)");
+  put.run("fmkorea-best-bayern-search", first, JSON.stringify({1:first, 3:first, 4:first}));
+  put.run("fmkorea-best-munich-search", second, JSON.stringify({1:second, 4:second}));
+  const check = posts => {
+    const expected = new Map([[1, second], [3, first], [4, board]]);
+    for (const post of posts) {
+      assert.ok(!Object.hasOwn(post, "fm_observed_at"));
+      if (expected.has(post.post_id)) {
+        assert.equal(post.last_seen_at, expected.get(post.post_id));
+        assert.equal(post.fetched_at, post.last_seen_at);
+        expected.delete(post.post_id);
+      }
+    }
+    assert.equal(expected.size, 0);
+  };
+  for (const query of ["target=all", "target=fmkorea-munich", "target=fmkorea-munich&q=테스트", "target=all&subject=정보"]) {
+    const page = await f.archive(query);
+    assert.equal(page.status, 200);
+    check(page.body.posts);
+  }
+  check((await favorites(f)).body.posts);
+  f.sqlite.exec("DELETE FROM fm_search_pages");
+  check((await favorites(f)).body.posts);
+  assert.deepEqual(f.reads, []);
+});
+
 test("compact and legacy posts return identical lists, search results and favorites", async t => {
   const f = await setup(t);
   const base = "https://gall.dcinside.com/mgallery/board/view/?id=thesingularity&no=1&page=12";

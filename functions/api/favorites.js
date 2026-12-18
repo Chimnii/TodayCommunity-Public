@@ -1,5 +1,5 @@
 import { AuthConfigurationError, resolveAuthIdentity } from "./_auth.js";
-import { hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
+import { fmObservation, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
 
 const MAX_SCAN = 512;
 const PAGE_SIZE = 30;
@@ -46,7 +46,7 @@ async function list(db, params) {
       p.archive_key, p.source_key, p.external_post_id, p.title, p.post_url,
       p.original_title, p.summary, p.publisher, p.content_kind, p.evidence_level,
       p.created_at_raw, p.created_at_basis, p.created_at_precision, p.fetched_at, p.first_seen_at, p.first_seen_s,
-      p.subject, p.created_at, p.upvotes, p.comments, p.last_seen_at,
+      p.subject, p.created_at, p.upvotes, p.comments, p.last_seen_at, ${fmObservation("p")},
       CASE WHEN ${visible} THEN 1 ELSE 0 END AS visible
     FROM shared_favorites f
     LEFT JOIN posts p ON p.id = f.post_id

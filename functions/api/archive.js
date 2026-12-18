@@ -1,5 +1,5 @@
 import { rankStateSql, readRankedPage } from "../_archive-rank.js";
-import { archivedTitleMatcher, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
+import { archivedTitleMatcher, fmObservation, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
 const ALL_TARGET = "all";
@@ -1100,11 +1100,12 @@ export async function onRequestGet(context) {
       );
     }
     const requestedPostIndex = batchStatements.length;
-    const columns = `archive_key, source_key, external_post_id, subject, title, post_url,
+    const baseColumns = `archive_key, source_key, external_post_id, subject, title, post_url,
       original_title, summary, publisher, content_kind, evidence_level,
       created_at, created_at_raw, created_at_basis, created_at_precision, first_published_at,
       upvotes, comments, qualifies_by, fetched_at, first_seen_at, first_seen_s, last_seen_at,
       status, id AS cursor_id`;
+    const columns = `${baseColumns}, ${fmObservation("posts")}`;
     let batchResults;
     let rankedRevision;
     let filterStatement;
@@ -1125,7 +1126,7 @@ export async function onRequestGet(context) {
       // excluded rows must never become an exposed continuation boundary.
       const candidateArchives = allArchives ? relevantStatsRows.map((row) => row.archive_key) : [target];
       const order = buildOrderClause(sort, direction, filteredMode ? "id" : "cursor_id");
-      const selection = filteredMode ? columns.replace("id AS cursor_id", "id") : columns;
+      const selection = filteredMode ? baseColumns.replace("id AS cursor_id", "id") : columns;
       filterStatement = (at, limit) => {
         const bound = buildCursorBoundary(sort, at);
         const bindings = [];
