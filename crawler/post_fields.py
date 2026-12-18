@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone
 
+from crawler.targets import canonical_post_key
 from crawler.timestamps import canonical_utc, canonicalize_utc_text
 
 # One immutable boundary on *source time*, independent of arrival or board.
@@ -31,11 +32,38 @@ def expand_post_time(value):
         raise ValueError("Invalid compact post timestamp")
     return canonical_utc(_EPOCH + timedelta(seconds=int(value[1:])))
 
+
 _BOARDS = {
     "s": ("dcinside-singularity", "thesingularity"),
     "a": ("dcinside-ai-utilize", "ai_utilize"),
 }
 _BASE = "https://gall.dcinside.com/mgallery/board/view/?id="
+
+
+def dc_key_prefix(target):
+    """Only namespaces with one permanent (source, board) identity qualify."""
+    for code, (source, board) in _BOARDS.items():
+        archive = "dcinside-agent-stack" if code == "a" else source
+        if (target.key == source and target.archive_key == archive
+                and target.canonical_namespace == f"dcinside:{board}"):
+            return "~" + code
+    return None
+
+
+def stored_post_key(target, external_id):
+    prefix = dc_key_prefix(target)
+    if prefix and re.fullmatch(r"[1-9][0-9]{0,17}", external_id):
+        return prefix + external_id
+    return canonical_post_key(target, external_id)
+
+
+def expand_post_key(key):
+    # A full key always contains a colon. Never shorten arbitrary namespaces.
+    if not isinstance(key, str) or not key.startswith("~") or ":" in key:
+        return key
+    if not re.fullmatch(r"~[sa][1-9][0-9]{0,17}", key):
+        raise ValueError("Invalid compact DC post key")
+    return f"dcinside:{_BOARDS[key[1]][1]}:{key[2:]}"
 
 
 def expand_post_url(url, external_id):
@@ -68,6 +96,8 @@ def expand_post_fields(row):
     """Project a row in place. May also receive partial export columns."""
     if "created_at" in row:
         row["created_at"] = expand_post_time(row["created_at"])
+    if "canonical_post_key" in row:
+        row["canonical_post_key"] = expand_post_key(row["canonical_post_key"])
     seconds = row.pop("first_seen_s", None)
     if seconds is not None:
         if type(seconds) is not int or row["first_seen_at"] != "":

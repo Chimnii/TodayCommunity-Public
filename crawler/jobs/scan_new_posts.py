@@ -6,7 +6,7 @@ import json
 import socket
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Callable, Dict, Iterable, List, Optional
 from urllib import error, request
 
@@ -18,7 +18,7 @@ from crawler.archive_stats import (
     stats_mutation_statements,
 )
 from crawler.config import get_env, get_required_env, is_truthy
-from crawler.post_fields import compact_post_url, post_time_key
+from crawler.post_fields import compact_post_url, dc_key_prefix, post_time_key, stored_post_key
 from crawler.dc_curation import CURATED_SOURCES, stage_observations
 from crawler.d1 import (
     D1Client,
@@ -429,6 +429,25 @@ def _refresh_search_page(client, target, posts, checked_at):
     return bool(clock["results"]) and len(changed["results"]) == len(posts)
 
 
+@dataclass(frozen=True)
+class _PostLookup:
+    column: str
+    owner: str
+    key: str
+    keys: List[str]
+
+
+def _post_lookup(target, posts):
+    # Direct source IDs work for both generations of a DC board, even when a
+    # public archive also contains its predecessor's same-numbered posts.
+    # FM search and board results share the archive/namespace identity.
+    if dc_key_prefix(target):
+        return _PostLookup("source_key", target.key, "external_post_id",
+                           [str(p["external_post_id"]).strip() for p in posts])
+    return _PostLookup("archive_key", target.archive_key, "canonical_post_key",
+                       [canonical_post_key(target, p["external_post_id"]) for p in posts])
+
+
 def upsert_posts(
     client: D1Client,
     target: TargetBoard,
@@ -457,10 +476,10 @@ def upsert_posts(
             for _ in chunk
         )
         params = [target.archive_key, checked_at]
-        canonical_keys = []
+        lookup = _post_lookup(target, chunk)
         for post in chunk:
             external_post_id = str(post["external_post_id"]).strip()
-            canonical_key = canonical_post_key(target, external_post_id)
+            canonical_key = stored_post_key(target, external_post_id)
             created_at = post_time_key(post["created_at"])
             created_at_basis = str(post["created_at_basis"])
             created_at_precision = str(post["created_at_precision"])
@@ -470,7 +489,6 @@ def upsert_posts(
                 raise ValueError(
                     f"unsupported created_at_precision: {created_at_precision!r}"
                 )
-            canonical_keys.append(canonical_key)
             params.extend(
                 [
                     target.key,
@@ -491,6 +509,11 @@ def upsert_posts(
         # Subject is intentionally insert-only. Rows that existed before the
         # additive migration keep the empty default instead of being backfilled
         # by routine metric refreshes.
+        match = "current.source_key = incoming.source_key AND current.external_post_id = incoming.external_post_id"
+        if lookup.key == "canonical_post_key":
+            match = f"""((current.archive_key = incoming.archive_key
+                      AND current.canonical_post_key = incoming.canonical_post_key)
+                     OR ({match}))"""
         upsert_sql = f"""
             WITH target_archive(archive_key, observed_at) AS (VALUES (?, ?)),
             incoming(source_key, archive_key, canonical_post_key, external_post_id,
@@ -507,10 +530,7 @@ def upsert_posts(
             ) SELECT * FROM incoming
             WHERE NOT EXISTS (
               SELECT 1 FROM posts AS current
-              WHERE ((current.archive_key = incoming.archive_key
-                      AND current.canonical_post_key = incoming.canonical_post_key)
-                 OR (current.source_key = incoming.source_key
-                      AND current.external_post_id = incoming.external_post_id))
+              WHERE {match}
                 AND current.canonical_post_key IS NOT NULL
                 AND TRIM(current.canonical_post_key) <> ''
                 AND current.created_at IS incoming.created_at
@@ -546,13 +566,13 @@ def upsert_posts(
                OR posts.created_at IS NOT excluded.created_at
                OR posts.status IS NOT 'active'
             """
-        heartbeat_placeholders = ", ".join("?" for _ in canonical_keys)
+        heartbeat_placeholders = ", ".join("?" for _ in lookup.keys)
         heartbeat_sql = f"""
             UPDATE posts
             SET fetched_at = CASE WHEN first_seen_s IS NULL THEN ? ELSE '=' END,
                 last_seen_at = ?
-            WHERE archive_key = ?
-              AND canonical_post_key IN ({heartbeat_placeholders})
+            WHERE {lookup.column} = ?
+              AND {lookup.key} IN ({heartbeat_placeholders})
               AND (
                 fetched_at IS NOT CASE WHEN first_seen_s IS NULL THEN ? ELSE '=' END
                 OR last_seen_at IS NOT ?
@@ -561,8 +581,8 @@ def upsert_posts(
         heartbeat_params = [
             checked_at,
             checked_at,
-            target.archive_key,
-            *canonical_keys,
+            lookup.owner,
+            *lookup.keys,
             checked_at,
             checked_at,
         ]
@@ -570,14 +590,12 @@ def upsert_posts(
         # Derive count transitions from the current database state inside the
         # atomic batch, before mutating posts. A stale Python pre-read can double
         # count an overlapping insert or miss a concurrent visibility change.
-        stats_statements = _observation_stats_statements(target, chunk, canonical_keys, checked_at)
+        stats_statements = _observation_stats_statements(target, chunk, lookup, checked_at)
 
         # Structural changes and restoration keep the full conflict path.
         # Metric-only changes must not name identity, time-sort, or status
         # columns in SET: D1 charges for the associated index maintenance.
-        updates = _observed_update_statements(
-            target.archive_key, chunk, canonical_keys, checked_at
-        )
+        updates = _observed_update_statements(lookup, chunk, checked_at)
         _execute_statements(
             client,
             [
@@ -598,29 +616,43 @@ def upsert_posts(
             on_batch_persisted(len(observed_chunk))
 
 
-def _observation_stats_statements(target, posts, canonical_keys, checked_at):
+def _observation_stats_statements(target, posts, lookup, checked_at):
     # Consecutive chunks share one observation time. Keep the stats revision
     # unchanged when neither counts nor timestamps change; additions still
     # derive from the current post state inside the same atomic batch.
-    values = ", ".join("(?, ?, ?)" for _ in posts)
-    params = [value for key, post in zip(canonical_keys, posts)
-              for value in (key, str(post["external_post_id"]).strip(), normalized_subject(post["subject"]))]
-    changes = f"""
-        WITH incoming(key, external_id, subject) AS (VALUES {values}),
-        additions AS (
-          SELECT trim(CASE WHEN current.id IS NOT NULL THEN coalesce(current.subject, '')
-                           WHEN legacy.id IS NOT NULL THEN coalesce(legacy.subject, '')
-                           ELSE incoming.subject END) AS subject
-          FROM incoming
-          LEFT JOIN posts AS current
-            ON current.archive_key = ? AND current.canonical_post_key = incoming.key
-          LEFT JOIN posts AS legacy
-            ON current.id IS NULL AND legacy.source_key = ?
-              AND legacy.external_post_id = incoming.external_id
-          WHERE coalesce(current.status, legacy.status, '') <> 'active'
-        )
-    """
-    params.extend((target.archive_key, target.key))
+    if lookup.key == "external_post_id":
+        values = ", ".join("(?, ?)" for _ in posts)
+        params = [v for key, p in zip(lookup.keys, posts) for v in (key, normalized_subject(p["subject"]))]
+        params.append(target.key)
+        changes = f"""
+            WITH incoming(external_id, subject) AS (VALUES {values}),
+            additions AS (
+              SELECT trim(coalesce(p.subject, i.subject)) AS subject
+              FROM incoming i LEFT JOIN posts p
+                ON p.source_key=? AND p.external_post_id=i.external_id
+              WHERE p.status IS NOT 'active'
+            )
+        """
+    else:
+        values = ", ".join("(?, ?, ?)" for _ in posts)
+        params = [value for key, post in zip(lookup.keys, posts)
+                  for value in (key, str(post["external_post_id"]).strip(), normalized_subject(post["subject"]))]
+        changes = f"""
+            WITH incoming(key, external_id, subject) AS (VALUES {values}),
+            additions AS (
+              SELECT trim(CASE WHEN current.id IS NOT NULL THEN coalesce(current.subject, '')
+                               WHEN legacy.id IS NOT NULL THEN coalesce(legacy.subject, '')
+                               ELSE incoming.subject END) AS subject
+              FROM incoming
+              LEFT JOIN posts AS current
+                ON current.archive_key = ? AND current.canonical_post_key = incoming.key
+              LEFT JOIN posts AS legacy
+                ON current.id IS NULL AND legacy.source_key = ?
+                  AND legacy.external_post_id = incoming.external_id
+              WHERE coalesce(current.status, legacy.status, '') <> 'active'
+            )
+        """
+        params.extend((target.archive_key, target.key))
     return [
         ("""INSERT OR IGNORE INTO archive_stats (
             archive_key, active_post_count, latest_seen_at,
@@ -660,13 +692,13 @@ def _observation_stats_statements(target, posts, canonical_keys, checked_at):
     ]
 
 
-def _observed_update_statements(archive_key, posts, canonical_keys, checked_at):
+def _observed_update_statements(lookup, posts, checked_at):
     # Reuse one bound value for each field in the predicate and SET clause.
     # A chunk holds at most seven keys. Probing their unique index directly
     # avoids materializing four copies of the same observations for UPDATE FROM.
-    items = dict(zip(canonical_keys, posts))
+    items = dict(zip(lookup.keys, posts))
     columns = ("upvotes", "comments", *_CONTENT_FIELDS)
-    params = [archive_key, checked_at]
+    params = [lookup.owner, checked_at]
     cases = {column: [] for column in columns}
     keys = []
     for key, post in items.items():
@@ -684,14 +716,14 @@ def _observed_update_statements(archive_key, posts, canonical_keys, checked_at):
                 value = (f"CASE WHEN first_seen_s IS NOT NULL OR post_url IS {token} "
                          f"THEN {token} ELSE {value} END")
             cases[name].append(f"WHEN {ref} THEN {value}")
-    incoming = {name: f"CASE canonical_post_key {' '.join(parts)} END"
+    incoming = {name: f"CASE {lookup.key} {' '.join(parts)} END"
                 for name, parts in cases.items()}
 
     def update(names, predicate):
         assignments = ", ".join(f"{name} = {incoming[name]}" for name in names)
         return (f"""UPDATE posts SET {assignments},
                     fetched_at = CASE WHEN first_seen_s IS NULL THEN ?2 ELSE '=' END, last_seen_at = ?2
-                    WHERE archive_key = ?1 AND canonical_post_key IN ({', '.join(keys)})
+                    WHERE {lookup.column} = ?1 AND {lookup.key} IN ({', '.join(keys)})
                       AND ({predicate})""", params)
 
     # The joint pass runs first. Each later pass sees the current values,
@@ -750,31 +782,25 @@ def update_finalized_posts(
     if not posts:
         return
 
-    existing_canonical_keys = set()
+    lookup = _post_lookup(target, posts)
+    existing = set()
     for offset in range(0, len(posts), EXISTING_POST_IDS_PER_QUERY):
-        chunk = posts[offset : offset + EXISTING_POST_IDS_PER_QUERY]
-        canonical_keys = [
-            canonical_post_key(target, post["external_post_id"])
-            for post in chunk
-        ]
+        chunk = lookup.keys[offset : offset + EXISTING_POST_IDS_PER_QUERY]
         placeholders = ", ".join("?" for _ in chunk)
         with d1_usage_label(client, "post.lookup"):
             existing_rows = client.query(
                 f"""
-                SELECT canonical_post_key
+                SELECT {lookup.key} AS lookup_key
                 FROM posts
-                WHERE archive_key = ?
-                  AND canonical_post_key IN ({placeholders})
+                WHERE {lookup.column} = ?
+                  AND {lookup.key} IN ({placeholders})
                 """,
-                [target.archive_key, *canonical_keys],
+                [lookup.owner, *chunk],
             )
-        existing_canonical_keys.update(
-            str(row["canonical_post_key"])
-            for row in existing_rows
-        )
+        existing.update(str(row["lookup_key"]) for row in existing_rows)
     persistable = [
         post
-        for post in posts
+        for key, post in zip(lookup.keys, posts)
         if (
             target.collect_all
             or meets_collection_threshold(
@@ -786,8 +812,7 @@ def update_finalized_posts(
                 subject=post.get("subject", ""),
                 subject_rules=target.subject_rules,
             )
-            or canonical_post_key(target, post["external_post_id"])
-            in existing_canonical_keys
+            or key in existing
         )
     ]
     upsert_posts(client, target, persistable, checked_at)

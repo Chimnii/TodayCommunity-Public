@@ -12,7 +12,8 @@ from urllib import error
 
 from crawler.parsers.dcinside import DcinsidePost
 from crawler.post_fields import (
-    compact_post_url, expand_post_fields, expand_post_time, expand_post_url, post_time_key,
+    compact_post_url, expand_post_fields, expand_post_key, expand_post_time, expand_post_url,
+    post_time_key, stored_post_key,
 )
 from crawler.jobs.scan_new_posts import (
     CrawlBlockedError,
@@ -1128,13 +1129,55 @@ class BatchedPostUpsertTests(unittest.TestCase):
             ),
             [
                 {
-                    "canonical_post_key": "dcinside:ai_utilize:7905",
+                    "canonical_post_key": "~a7905",
                     "external_post_id": "7905",
                     "post_url": "dc1:a:3",
                     "title": "",
                 }
             ],
         )
+
+    def test_dc_keys_are_reversible_and_unrelated_namespaces_remain_literal(self):
+        for name, board, prefix in [("dcinside-singularity", "thesingularity", "~s"),
+                                     ("dcinside-ai-utilize", "ai_utilize", "~a")]:
+            target = get_target(name)
+            for i in ("1", "123456789012345678", "012", "file", "1:2", "１２", "3"*19):
+                key = stored_post_key(target, i)
+                full = f"dcinside:{board}:{i}"
+                self.assertEqual(key, prefix+i if i in ("1", "123456789012345678") else full)
+                self.assertEqual(expand_post_key(key), full)
+            self.assertEqual(stored_post_key(replace(target, canonical_namespace="~other"), "1"),
+                             "~other:1")
+            self.assertEqual(stored_post_key(replace(target, archive_key="another"), "1"),
+                             f"dcinside:{board}:1")
+        with self.assertRaises(ValueError):
+            expand_post_key("~s01")
+
+    def test_old_and_compact_dc_keys_share_finalization_revival_and_heartbeat(self):
+        client = SqliteClient()
+        target = get_target("dcinside-singularity")
+        start = "2026-12-18T07:01:00Z"
+        later = "2026-12-18T07:02:00Z"
+        upsert_source(client, target, start)
+        posts = [dict(sample_post(i), created_at="2026-12-18T06:00:00Z") for i in [1,2]]
+        upsert_posts(client, target, posts, start)
+        client.query("UPDATE posts SET canonical_post_key='dcinside:thesingularity:1' WHERE id=1")
+        mark_posts_deleted(client, target, ["1", "2"])
+        upsert_posts(client, target, posts, later)
+        revived = client.query("SELECT * FROM posts ORDER BY id")
+        self.assertEqual([r["canonical_post_key"] for r in revived], ["dcinside:thesingularity:1", "~s2"])
+        self.assertEqual([expand_post_fields(dict(r))["canonical_post_key"] for r in revived],
+                         ["dcinside:thesingularity:1", "dcinside:thesingularity:2"])
+        self.assertEqual([r["status"] for r in revived], ["active", "active"])
+        final = "2026-12-19T07:01:00Z"
+        inputs = [dict(sample_post(i), upvotes=0, comments=1, qualifies_by="none") for i in (1,2,3)]
+        update_finalized_posts(client, target, inputs, final)
+        self.assertEqual(client.query("SELECT id,upvotes,comments,last_seen_at FROM posts ORDER BY id"),
+                         [dict(id=i, upvotes=0, comments=1, last_seen_at=final) for i in (1,2)])
+        self.assertEqual(client.query("SELECT active_post_count FROM archive_stats WHERE archive_key=?",
+                                      [target.archive_key]), [{"active_post_count": 2}])
+        for i, row in enumerate(client.query("SELECT * FROM posts ORDER BY id")):
+            self.assertEqual(row["canonical_post_key"], revived[i]["canonical_post_key"])
 
     def test_legacy_and_compact_clocks_share_all_refresh_paths(self):
         client = SqliteClient()
@@ -1299,7 +1342,7 @@ class BatchedPostUpsertTests(unittest.TestCase):
                 {
                     "source_key": "dcinside-ai-utilize",
                     "archive_key": "dcinside-agent-stack",
-                    "canonical_post_key": "dcinside:ai_utilize:533",
+                    "canonical_post_key": "~a533",
                     "external_post_id": "533",
                     "title": "migrated post",
                 },
@@ -1389,7 +1432,7 @@ class BatchedPostUpsertTests(unittest.TestCase):
         select_calls = [
             (sql, params)
             for sql, params in client.calls
-            if "SELECT canonical_post_key" in sql
+            if "SELECT external_post_id AS lookup_key" in sql
         ]
         self.assertEqual(len(select_calls), 2)
         self.assertEqual([len(params) for _, params in select_calls], [100, 2])
@@ -1512,7 +1555,7 @@ class BatchedPostUpsertTests(unittest.TestCase):
             rows,
             [
                 {
-                    "canonical_post_key": "dcinside:thesingularity:9876",
+                    "canonical_post_key": "~s9876",
                     "title": "repaired title",
                     "subject": "기존",
                 }
