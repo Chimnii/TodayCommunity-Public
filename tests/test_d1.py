@@ -507,8 +507,15 @@ class SqlScriptSplittingTests(unittest.TestCase):
         self.assertEqual(
             trigger_names,
             {
-                "game_news_evaluations_no_update",
-                "game_news_evaluations_no_delete",
+                "game_news_decisions_no_update",
+                "game_news_decisions_no_delete",
+                "game_news_decisions_no_replace",
+                "game_news_decision_archive_no_insert",
+                "game_news_decision_archive_no_update",
+                "game_news_decision_archive_no_delete",
+                "game_news_evaluation_profiles_no_update",
+                "game_news_evaluation_profiles_no_delete",
+                "game_news_evaluation_profiles_no_replace",
                 "game_news_feedback_no_update",
                 "game_news_feedback_no_delete",
                 "game_news_visibility_events_no_update",
