@@ -381,7 +381,8 @@ def _refresh_search_page(client, target, posts, checked_at):
             or target.key not in ("fmkorea-best-munich-search", "fmkorea-best-bayern-search")
             or not POSTS_PER_UPSERT < len(posts) <= _SEARCH_REFRESH_LIMIT):
         return False
-    keys, content, seen = [], [], set()
+    keys, content, links, seen = [], [], [], set()
+    link_bytes = 32  # UTC key and outer JSON object
     for post in posts:
         key = canonical_post_key(target, str(post["external_post_id"]).strip())
         if (key in seen or post["created_at_basis"] not in TIME_BASES
@@ -393,6 +394,14 @@ def _refresh_search_page(client, target, posts, checked_at):
         if any(not isinstance(value, str) or "\x00" in value for value in fields.values()):
             return False
         content.extend((key, json.dumps(fields, ensure_ascii=False, separators=(",", ":"))))
+        link = fields["post_url"]
+        if not link.startswith(("https://", "http://")):
+            return False
+        # Quoted signed SQLite rowid, colon, comma and escaped URL.
+        link_bytes += 24 + len(json.dumps(link, ensure_ascii=False).encode())
+        if link_bytes > 16384:
+            return False
+        links.extend((key, link))
     if sum(len(value.encode("utf-8")) for value in content) > 64 * 1024:
         return False
     # The archive/key pair is unique. Match the entire active page inside
@@ -419,21 +428,24 @@ def _refresh_search_page(client, target, posts, checked_at):
     # Only the preceding gate can admit a complete page. The membership
     # trigger materializes departing clocks, and SQLite restores changes()
     # after the trigger. A rejected page must not replace an earlier one.
-    placeholders = ",".join("?" for _ in seen)
+    link_values = ", ".join(["(?, ?)"] * len(posts))
     page = (f"""
-        INSERT INTO fm_search_pages(source_key,observed_at,stamps)
-        SELECT ?1,?2,json_group_object(id,?2) FROM posts
-        WHERE changes()=1 AND archive_key=? AND canonical_post_key IN ({placeholders})
+        INSERT INTO fm_search_pages(source_key,observed_at,stamps,links)
+        SELECT ?1,?2,json_group_object(p.id,?2),json_object(?2,json_group_object(p.id,i.column2))
+        FROM (VALUES {link_values}) AS i CROSS JOIN posts p
+        WHERE changes()=1 AND p.archive_key=? AND p.canonical_post_key=i.column1
         HAVING count(*)=?
         ON CONFLICT(source_key) DO UPDATE SET
-          observed_at=excluded.observed_at, stamps=excluded.stamps
+          observed_at=excluded.observed_at, stamps=excluded.stamps, links=excluded.links
         RETURNING source_key
-    """, [target.key, checked_at, target.archive_key, *sorted(seen), len(posts)])
-    # Titles, links and raw date labels may change without a score change.
-    # Store only those differences. The page already covers the other clocks.
+    """, [target.key, checked_at, *links, target.archive_key, len(posts)])
+    # Overlapping searches have different URLs for the same post. A link-
+    # only change belongs to this page. Materialize it with the clock when
+    # updating other fields or when the post leaves the page.
     content_values = ", ".join(["(?, ?)"] * len(posts))
     assignments = ", ".join(f"{name} = json_extract(i.fields, '$.{name}')" for name in _CONTENT_FIELDS)
-    changed = " OR ".join(f"posts.{name} IS NOT json_extract(i.fields, '$.{name}')" for name in _CONTENT_FIELDS)
+    changed = " OR ".join(f"posts.{name} IS NOT json_extract(i.fields, '$.{name}')"
+                          for name in _CONTENT_FIELDS if name != "post_url")
     update = (f"""
         WITH incoming(key, fields) AS (VALUES {content_values})
         UPDATE posts SET {assignments},
@@ -753,7 +765,15 @@ def _observed_update_statements(lookup, posts, checked_at):
     # A pure timestamp change still uses the separate heartbeat statement.
     votes = f"upvotes IS NOT {incoming['upvotes']}"
     replies = f"comments IS NOT {incoming['comments']}"
-    changed = " OR ".join(f"{name} IS NOT {incoming[name]}" for name in _CONTENT_FIELDS)
+    current_link = "post_url"
+    if lookup.owner == "fmkorea-munich":
+        # A retry at the page timestamp retains its link override. At a
+        # later timestamp the heartbeat supersedes the page, so the raw
+        # link itself must match the incoming URL by then.
+        current_link = (f"CASE WHEN last_seen_at<?2 AND {observation_sql('last_seen_at')}=?2 "
+                        f"THEN {observation_sql('post_url')} ELSE post_url END")
+    changed = " OR ".join(f"{current_link if name == 'post_url' else name} IS NOT {incoming[name]}"
+                          for name in _CONTENT_FIELDS)
     return [
         update(columns, f"{votes} AND {replies}"),
         update(("upvotes", *_CONTENT_FIELDS), votes),

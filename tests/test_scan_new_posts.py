@@ -522,9 +522,11 @@ class SearchPageRefreshTests(unittest.TestCase):
 
     def assert_same(self):
         rows = self.new.query(f"""SELECT posts.*, {observation_sql('last_seen_at')} AS effective_last,
+                                 {observation_sql('post_url')} AS effective_link,
                                  {observation_sql('fetched_at')} AS effective_fetch FROM posts ORDER BY id""")
         for row in rows:
             row["last_seen_at"] = row.pop("effective_last")
+            row["post_url"] = row.pop("effective_link")
             row["fetched_at"] = row.pop("effective_fetch")
         self.assertEqual(rows, self.old.query("SELECT * FROM posts ORDER BY id"))
         for table in ("archive_stats", "archive_subject_stats", "sqlite_sequence"):
@@ -606,6 +608,39 @@ class SearchPageRefreshTests(unittest.TestCase):
         self.assertEqual(self.new.refreshes[-1][0], [1, 1, 1])
         self.assert_same()
 
+    def test_link_only_observations_share_pages_and_equal_time_retry_uses_effective_link(self):
+        raw = self.new.query("SELECT * FROM posts ORDER BY id")
+        before = self.new.connection.total_changes
+        a = [dict(p, post_url=p["post_url"] + "?q=뮌헨&test=%20") for p in self.posts]
+        b = [dict(p, post_url=p["post_url"] + "?q=bayern") for p in self.posts]
+        for i, (target, page) in enumerate([(self.board, a), (self.second, b),
+                                            (self.board, a), (self.second, b)]):
+            stamp = f"2026-07-16T00:{15+i}:00Z"
+            for client in self.old, self.new:
+                upsert_posts(client, target, page, stamp)
+                upsert_posts(client, target, page, stamp)
+            self.assertEqual(self.new.connection.total_changes - before, 2 * (i + 1))
+            self.assertEqual(self.new.query("SELECT * FROM posts ORDER BY id"), raw)
+            self.assert_same()
+        # Same instant but the source now points back to the physical URL.
+        for client in self.old, self.new:
+            upsert_posts(client, self.board, self.posts[:2], stamp)
+        self.assert_same()
+        # A later fallback heartbeat cannot lose the previous effective URL.
+        for client in self.old, self.new:
+            upsert_posts(client, self.second, b[:6], "2026-07-16T00:20:00Z")
+        self.assert_same()
+        self.new.query("DELETE FROM fm_search_pages")
+        self.assert_same()
+
+    def test_oversized_or_unrecognized_links_use_regular_updates(self):
+        for i, link in enumerate(("https://example.com/" + "가" * 325, "/relative")):
+            for client in self.old, self.new:
+                upsert_posts(client, self.board, [dict(p, post_url=link) for p in self.posts],
+                             f"2026-07-16T00:{15+i}:00Z")
+            self.assertFalse(self.new.refreshes)
+            self.assert_same()
+
     def test_departures_restore_exact_last_clock_even_with_overlapping_search_and_board(self):
         board = get_target("fmkorea-bayern-board")
         for client in self.old, self.new:
@@ -618,6 +653,7 @@ class SearchPageRefreshTests(unittest.TestCase):
                 (self.board, self.posts[5:], "2026-07-16T00:20:00Z"),
                 (board, self.posts[1:5], "2026-07-16T00:21:00Z"),
                 (self.second, self.posts[8:19], "2026-07-16T00:31:00Z")]:
+            page = [dict(p, post_url=p["post_url"] + "?search=" + target.key) for p in page]
             for client in self.old, self.new:
                 upsert_posts(client, target, page, stamp)
             self.assert_same()
