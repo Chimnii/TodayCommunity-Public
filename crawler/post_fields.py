@@ -41,6 +41,24 @@ def post_time_key(value: str) -> str:
     return f"U{seconds:012d}"
 
 
+def stored_observation(first, last, fetched):
+    """Values for fetched_at, first_seen_at, first_seen_s, last_seen_at.
+
+    Game and AI publication may follow initial discovery by hours or days.
+    Keep an older first observation with non-second precision verbatim.
+    """
+    seconds = None
+    if isinstance(first, str) and len(first) == 20 and first.endswith("Z"):
+        try:
+            moment = datetime.fromisoformat(first[:-1] + "+00:00")
+            if canonical_utc(moment) == first:
+                seconds = (moment - _EPOCH) // timedelta(seconds=1)
+                first = ""
+        except ValueError:
+            pass
+    return "=" if fetched == last else fetched, first, seconds, last
+
+
 def expand_post_time(value):
     if not isinstance(value, str) or not value.startswith("U"):
         return value

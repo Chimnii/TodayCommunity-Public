@@ -5,11 +5,26 @@ import unittest
 from dataclasses import replace
 
 from crawler.jobs.scan_new_posts import mark_posts_deleted, upsert_posts, upsert_source
+from crawler.post_fields import expand_post_fields, stored_observation
 from crawler.targets import get_target
 from tests.test_scan_new_posts import SqliteClient, sample_post
 
 
 class PostEfficiencyTests(unittest.TestCase):
+    def test_observation_round_trip_including_delayed_and_subsecond_cases(self):
+        last = "2026-12-18T09:00:00Z"
+        for first, seconds in (("1969-12-31T23:59:59Z", -1), ("1970-01-01T00:00:00Z", 0),
+                               (last, 1797584400), ("2026-12-18T09:00:00.151Z", None),
+                               ("2026-12-18T18:00:00+09:00", None), ("preserve older input", None),
+                               ("2026-13-32T09:00:00Z", None)):
+            for fetched in (last, "2026-12-18T09:30:00Z"):
+                packed = stored_observation(first, last, fetched)
+                self.assertEqual(packed[0], "=" if last == fetched else fetched)
+                self.assertEqual(packed[1:3], ("" if seconds is not None else first, seconds))
+                raw = dict(zip(("fetched_at", "first_seen_at", "first_seen_s", "last_seen_at"), packed))
+                self.assertEqual(expand_post_fields(raw), dict(
+                    first_seen_at=first, last_seen_at=last, fetched_at=fetched))
+
     def setUp(self):
         self.client = SqliteClient()
         self.addCleanup(self.client.connection.close)
