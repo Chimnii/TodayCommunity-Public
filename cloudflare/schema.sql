@@ -909,8 +909,8 @@ CREATE TABLE IF NOT EXISTS ai_practice_candidates (
  policy_hash TEXT NOT NULL DEFAULT 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
  post_id INTEGER REFERENCES posts(id)
 );
-CREATE INDEX IF NOT EXISTS idx_ai_practice_case ON ai_practice_candidates(case_key, post_id);
-CREATE INDEX IF NOT EXISTS idx_ai_practice_duplicate ON ai_practice_candidates(duplicate_of);
+-- Current lookups use the unique item ID or URL. The historical case key
+-- and duplicate attribution remain data, without reverse indexes (050).
 -- Existing databases use the guarded, atomic ai_practice.assessment_upgrade
 -- switch. The compatibility view and writer must appear together.
 CREATE TABLE IF NOT EXISTS ai_practice_evaluation_profiles (
