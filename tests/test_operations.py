@@ -36,6 +36,38 @@ class OperationsTest(unittest.TestCase):
     def state(self, lane):
         return json.loads(self.db.execute('SELECT state_json FROM operations_lanes WHERE lane=?', [lane]).fetchone()[0])
 
+    def test_day_ends_keep_only_replaced_final_hours_without_per_run_writes(self):
+        sql = (ROOT / 'cloudflare/migrations/051_storage_days.sql').read_text(encoding='utf-8')
+        self.add(0, size=1500)
+        self.db.executescript(sql)
+        self.db.executescript(sql)
+        self.add(3, size=1800)
+        self.add(2, size=1600)
+        self.add(60)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM operations_day_ends').fetchone()[0], 0)
+        before = self.db.total_changes
+        self.add(8 * 1440)
+        self.assertEqual(self.db.total_changes - before, 3)  # hour, lane and one saved sample
+        self.assertEqual(self.db.execute('SELECT size_bytes,sampled_at FROM operations_day_ends').fetchall(),
+                         [(1800, '2026-12-12T23:53:00Z')])
+        before = self.db.total_changes
+        self.add(8 * 1440 + 3)
+        self.add(8 * 1440 + 60)
+        self.assertEqual(self.db.total_changes - before, 4)
+        self.add(4, size=2300)
+        self.assertEqual(self.db.execute('SELECT size_bytes FROM operations_day_ends').fetchall(), [(1800,)])
+
+    def test_day_end_ring_stops_at_32_and_ignores_absent_measurements(self):
+        self.db.executescript((ROOT / 'cloudflare/migrations/051_storage_days.sql').read_text(encoding='utf-8'))
+        for day in range(50):
+            self.add(day * 1440, size=day + 5000)
+        self.assertEqual(self.db.execute('SELECT count(*),min(size_bytes),max(size_bytes) FROM operations_day_ends')
+                         .fetchone(), (32, 5010, 5041))
+        self.db.execute('UPDATE operations_hourly SET size_bytes=NULL')
+        self.add(50 * 1440)
+        self.assertEqual(self.db.execute('SELECT count(*),min(size_bytes),max(size_bytes) FROM operations_day_ends')
+                         .fetchone(), (32, 5010, 5041))
+
     def test_curation_counts_exclude_content_and_pause_retains_last_success(self):
         sample = dict(titles=255, selected=9, body_requests=26, image_demand=22,
                       image_requests_budget_used=22, images_seen=22, approved=20, published=21,
