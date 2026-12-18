@@ -508,8 +508,10 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
             """
             SELECT
               SUM(CASE WHEN NOT (
-                length(created_at) = 20
-                AND created_at IS strftime('%Y-%m-%dT%H:%M:%SZ', created_at)
+                (length(created_at) = 20 AND created_at < '2026-12-18T06:00:00Z'
+                 AND created_at IS strftime('%Y-%m-%dT%H:%M:%SZ', created_at))
+                OR (length(created_at)=13 AND created_at BETWEEN 'U001797573600' AND 'U253402300799'
+                    AND created_at IS printf('U%012d', CAST(substr(created_at,2) AS INTEGER)))
               ) THEN 1 ELSE 0 END) AS invalid_created_at,
               SUM(CASE WHEN NOT (
                 (length(fetched_at) = 20 AND fetched_at IS strftime('%Y-%m-%dT%H:%M:%SZ', fetched_at))

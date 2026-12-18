@@ -53,6 +53,15 @@ export async function hydratePosts(rows, store, archiveKey) {
   await hydrate(rows, store, archiveKey);
   // Keep the storage-only fields out of JSON, including mixed and saved lists.
   for (const row of rows) {
+    // The ordered key stays raw in the directory and opaque seek cursors.
+    // Only the presentation copy is converted, including topic examples.
+    if (typeof row.created_at === "string" && row.created_at.startsWith("U")) {
+      const seconds = Number(row.created_at.slice(1));
+      if (!/^U[0-9]{12}$/u.test(row.created_at) || seconds < 1797573600 || seconds > 253402300799) {
+        throw new PostArchiveUnavailable();
+      }
+      row.created_at = new Date(seconds * 1000).toISOString().replace(".000Z", "Z");
+    }
     const seconds = row.first_seen_s;
     delete row.first_seen_s;
     if (seconds != null) {

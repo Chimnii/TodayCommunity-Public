@@ -11,7 +11,9 @@ from unittest.mock import patch
 from urllib import error
 
 from crawler.parsers.dcinside import DcinsidePost
-from crawler.post_fields import compact_post_url, expand_post_fields, expand_post_url
+from crawler.post_fields import (
+    compact_post_url, expand_post_fields, expand_post_time, expand_post_url, post_time_key,
+)
 from crawler.jobs.scan_new_posts import (
     CrawlBlockedError,
     CrawlTimeoutError,
@@ -115,6 +117,20 @@ def sample_post(post_id: int) -> dict:
         "comments": 0,
         "qualifies_by": "upvotes",
     }
+
+
+class PostTimeTests(unittest.TestCase):
+    def test_utc_seconds_preserve_order_independent_of_arrival_and_timezone(self):
+        utc = ["0001-01-01T00:00:00Z", "2026-12-18T05:59:59Z", "2026-12-18T06:00:00Z",
+               "2038-01-19T03:14:08Z", "2286-11-20T17:46:40Z", "9999-12-31T23:59:59Z"]
+        keys = [post_time_key(t) for t in utc]
+        self.assertEqual(keys[:3], [*utc[:2], "U001797573600"])
+        self.assertEqual(keys[2], post_time_key("2026-12-18T15:00:00+09:00"))
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual([expand_post_time(k) for k in keys], utc)
+        for key in ["U001797573599", "U253402300800", "U1797573600", "U00179757360０"]:
+            with self.assertRaises(ValueError):
+                expand_post_fields({"created_at": key})
 
 
 class BlockDetectionTests(unittest.TestCase):

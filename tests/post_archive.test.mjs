@@ -91,6 +91,37 @@ test("compact and legacy posts return identical lists, search results and favori
   }
 });
 
+test("mixed post clocks preserve latest, vote and comment order in either cursor direction", async t => {
+  const f = await setup(t, 90);
+  const times = ["2026-12-18T05:59:59Z", "2026-12-18T06:00:00Z", "2026-12-18T06:00:01Z"];
+  const keys = [times[0], "U001797573600", "U001797573601"];
+  const stamp = f.sqlite.prepare("UPDATE posts SET created_at=?,upvotes=9,comments=3 WHERE id=?");
+  for (let id = 1; id <= 90; id++) stamp.run(keys[id % 3], id);
+  const expected = Array.from({length:90}, (_, i) => i+1).sort((a,b) => (b%3) - (a%3) || b - a);
+  for (const sort of ["created_at", "comments", "upvotes"]) {
+    for (const target of ["all", "dcinside-singularity"]) {
+      const query = `target=${target}&page_size=30&sort=${sort}&q=테스트`;
+      const a = await f.archive(query);
+      const b = await f.archive(query + "&cursor=" + a.body.pagination.next_cursor);
+      const c = await f.archive(query + "&cursor=" + b.body.pagination.previous_cursor);
+      assert.deepEqual(c.body.posts, a.body.posts);
+      const posts = [...a.body.posts, ...b.body.posts];
+      const ids = expected.filter(id => target === "all" || id%2).slice(0,60);
+      assert.deepEqual(posts.map(row => row.post_id), ids);
+      assert.deepEqual(posts.map(row => row.created_at), ids.map(id => times[id%3]));
+    }
+  }
+  f.sqlite.exec("INSERT INTO shared_favorites(post_id) VALUES(1)");
+  f.pack([1,3]);
+  assert.equal((await favorites(f)).body.posts[0].created_at, times[1]);
+  const example = {created_at: "U253402300799"};
+  await hydratePosts([example]);
+  assert.equal(example.created_at, "9999-12-31T23:59:59Z");
+  for (const value of ["U001797573599", "U253402300800", "U00179757360x", "U1797573600"]) {
+    await assert.rejects(hydratePosts([{created_at: value}]), PostArchiveUnavailable);
+  }
+});
+
 test("v2 title search keeps literal LIKE, original titles, Korean, emoji, scores and favorites", async t => {
   const f = await setup(t);
   f.sqlite.exec("UPDATE posts SET title='한글 🏆 aB%_z\\c',original_title='À BC 東京' WHERE id=2");

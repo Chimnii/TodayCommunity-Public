@@ -1,8 +1,35 @@
-"""Lossless community fields. Changing an existing URL template needs a new version."""
+"""Lossless post fields. Changing an existing encoding needs a new version."""
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+from crawler.timestamps import canonical_utc, canonicalize_utc_text
+
+# One immutable boundary on *source time*, independent of arrival or board.
+# All earlier values start with a digit, so SQLite BINARY and rank cursors
+# order both representations identically. Never mix numeric and text keys.
+POST_TIME_START = "2026-12-18T06:00:00Z"
+POST_TIME_MIN = 1797573600
+POST_TIME_MAX = 253402300799
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def post_time_key(value: str) -> str:
+    """Canonical UTC for the old range, fixed-width Unix seconds thereafter."""
+    utc = canonicalize_utc_text(value)
+    if utc < POST_TIME_START:
+        return utc
+    seconds = int(datetime.fromisoformat(utc[:-1] + "+00:00").timestamp())
+    return f"U{seconds:012d}"
+
+
+def expand_post_time(value):
+    if not isinstance(value, str) or not value.startswith("U"):
+        return value
+    if not re.fullmatch(r"U[0-9]{12}", value) or not POST_TIME_MIN <= int(value[1:]) <= POST_TIME_MAX:
+        raise ValueError("Invalid compact post timestamp")
+    return canonical_utc(_EPOCH + timedelta(seconds=int(value[1:])))
 
 _BOARDS = {
     "s": ("dcinside-singularity", "thesingularity"),
@@ -39,6 +66,8 @@ def compact_post_url(source, external_id, url):
 
 def expand_post_fields(row):
     """Project a row in place. May also receive partial export columns."""
+    if "created_at" in row:
+        row["created_at"] = expand_post_time(row["created_at"])
     seconds = row.pop("first_seen_s", None)
     if seconds is not None:
         if type(seconds) is not int or row["first_seen_at"] != "":
