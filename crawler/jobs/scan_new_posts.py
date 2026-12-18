@@ -18,7 +18,7 @@ from crawler.archive_stats import (
     stats_mutation_statements,
 )
 from crawler.config import get_env, get_required_env, is_truthy
-from crawler.post_fields import compact_post_url, dc_key_prefix, post_time_key, stored_post_key
+from crawler.post_fields import compact_post_url, dc_key_prefix, observation_sql, post_time_key, stored_post_key
 from crawler.dc_curation import CURATED_SOURCES, stage_observations
 from crawler.d1 import (
     D1Client,
@@ -377,6 +377,8 @@ def _refresh_search_page(client, target, posts, checked_at):
     """Refresh a stable FM search page in one guarded D1 transaction."""
     batch = getattr(client, "batch_with_labels", None)
     if (target.collector_kind != "fmkorea-search" or not callable(batch)
+            or target.archive_key != "fmkorea-munich"
+            or target.key not in ("fmkorea-best-munich-search", "fmkorea-best-bayern-search")
             or not POSTS_PER_UPSERT < len(posts) <= _SEARCH_REFRESH_LIMIT):
         return False
     keys, content, seen = [], [], set()
@@ -402,31 +404,47 @@ def _refresh_search_page(client, target, posts, checked_at):
         SET latest_seen_at = max(latest_seen_at, ?),
             stats_version = stats_version + 1, updated_at = ?
         WHERE archive_key = ? AND updated_at IS NOT ?
+          AND NOT EXISTS (SELECT 1 FROM fm_search_pages WHERE observed_at > ?1)
           AND ? = (
             WITH incoming(key, stamp, votes, comments) AS (VALUES {gate_values})
             SELECT count(*) FROM incoming AS i CROSS JOIN posts AS p
             WHERE p.archive_key = ? AND p.canonical_post_key = i.key
               AND p.status = 'active' AND p.created_at IS i.stamp
               AND p.upvotes IS i.votes AND p.comments IS i.comments
-              AND p.last_seen_at IS NOT ?
+              AND p.post_url NOT GLOB 'd1p[12]:*' AND p.last_seen_at < ?
           )
         RETURNING archive_key
     """, [checked_at, checked_at, target.archive_key, checked_at, len(posts),
           *keys, target.archive_key, checked_at])
-    # changes() is scoped to the preceding statement of this batch, as for
-    # subject stats. Do not name identity, score, sort or insert-only columns.
+    # Only the preceding gate can admit a complete page. The membership
+    # trigger materializes departing clocks, and SQLite restores changes()
+    # after the trigger. A rejected page must not replace an earlier one.
+    placeholders = ",".join("?" for _ in seen)
+    page = (f"""
+        INSERT INTO fm_search_pages(source_key,observed_at,stamps)
+        SELECT ?1,?2,json_group_object(id,?2) FROM posts
+        WHERE changes()=1 AND archive_key=? AND canonical_post_key IN ({placeholders})
+        HAVING count(*)=?
+        ON CONFLICT(source_key) DO UPDATE SET
+          observed_at=excluded.observed_at, stamps=excluded.stamps
+        RETURNING source_key
+    """, [target.key, checked_at, target.archive_key, *sorted(seen), len(posts)])
+    # Titles, links and raw date labels may change without a score change.
+    # Store only those differences. The page already covers the other clocks.
     content_values = ", ".join(["(?, ?)"] * len(posts))
     assignments = ", ".join(f"{name} = json_extract(i.fields, '$.{name}')" for name in _CONTENT_FIELDS)
+    changed = " OR ".join(f"posts.{name} IS NOT json_extract(i.fields, '$.{name}')" for name in _CONTENT_FIELDS)
     update = (f"""
         WITH incoming(key, fields) AS (VALUES {content_values})
         UPDATE posts SET {assignments},
             fetched_at = CASE WHEN posts.first_seen_s IS NULL THEN ? ELSE '=' END, last_seen_at = ?
         FROM incoming AS i WHERE changes() = 1
           AND posts.archive_key = ? AND posts.canonical_post_key = i.key
+          AND ({changed})
         RETURNING id
     """, [*content, checked_at, checked_at, target.archive_key])
-    clock, changed = batch([gate, update], ("stats", "post.refresh"))
-    return bool(clock["results"]) and len(changed["results"]) == len(posts)
+    clock, frame, _ = batch([gate, page, update], ("stats", "post.page", "post.refresh"))
+    return bool(clock["results"]) and bool(frame["results"])
 
 
 @dataclass(frozen=True)
@@ -586,6 +604,10 @@ def upsert_posts(
             checked_at,
             checked_at,
         ]
+        if target.archive_key == "fmkorea-munich":
+            # A retry at the same instant already has this timestamp, even
+            # when the previous write only touched the shared search page.
+            heartbeat_sql += f" AND NOT (last_seen_at<?1 AND {observation_sql('last_seen_at')}=?1)"
 
         # Derive count transitions from the current database state inside the
         # atomic batch, before mutating posts. A stale Python pre-read can double

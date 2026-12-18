@@ -13,7 +13,7 @@ from urllib import error
 from crawler.parsers.dcinside import DcinsidePost
 from crawler.post_fields import (
     compact_post_url, expand_post_fields, expand_post_key, expand_post_time, expand_post_url,
-    post_time_key, stored_post_key,
+    observation_sql, post_time_key, stored_post_key,
 )
 from crawler.jobs.scan_new_posts import (
     CrawlBlockedError,
@@ -517,11 +517,17 @@ class SearchPageRefreshTests(unittest.TestCase):
             for target in (self.board, self.second):
                 upsert_source(client, target, self.first)
             upsert_posts(client, self.board, self.posts, self.first)
-        self.assertEqual(self.new.refreshes[0][0], [0, 0])
+        self.assertEqual(self.new.refreshes[0][0], [0, 0, 0])
         self.new.refreshes.clear()
 
     def assert_same(self):
-        for table in ("posts", "archive_stats", "archive_subject_stats", "sqlite_sequence"):
+        rows = self.new.query(f"""SELECT posts.*, {observation_sql('last_seen_at')} AS effective_last,
+                                 {observation_sql('fetched_at')} AS effective_fetch FROM posts ORDER BY id""")
+        for row in rows:
+            row["last_seen_at"] = row.pop("effective_last")
+            row["fetched_at"] = row.pop("effective_fetch")
+        self.assertEqual(rows, self.old.query("SELECT * FROM posts ORDER BY id"))
+        for table in ("archive_stats", "archive_subject_stats", "sqlite_sequence"):
             sql = "SELECT * FROM " + table + " ORDER BY rowid"
             self.assertEqual(self.new.query(sql), self.old.query(sql))
 
@@ -533,7 +539,7 @@ class SearchPageRefreshTests(unittest.TestCase):
             upsert_posts(client, self.second, changed, self.later)
         self.assert_same()
         [(counts, statements)] = self.new.refreshes
-        self.assertEqual(counts, [1, 20])
+        self.assertEqual(counts, [1, 1, 20])
         for sql, params in statements:
             plan = self.new.query("EXPLAIN QUERY PLAN " + sql, params)
             self.assertTrue(any("canonical_post_key=?" in p["detail"] for p in plan))
@@ -541,6 +547,65 @@ class SearchPageRefreshTests(unittest.TestCase):
         upsert_posts(self.new, self.second, changed, self.later)
         self.assertEqual(self.new.connection.total_changes, before)
         self.assert_same()
+
+    def test_steady_page_writes_only_its_clock_and_stats_and_identical_retry_is_free(self):
+        raw = self.new.query("SELECT * FROM posts ORDER BY id")
+        before = self.new.connection.total_changes
+        for client in self.old, self.new:
+            upsert_posts(client, self.board, self.posts, self.later)
+        self.assert_same()
+        self.assertEqual(self.new.connection.total_changes - before, 2)
+        self.assertEqual(self.new.query("SELECT * FROM posts ORDER BY id"), raw)
+        upsert_posts(self.new, self.board, self.posts, self.later)
+        self.assertEqual(self.new.connection.total_changes - before, 2)
+        self.assert_same()
+        updated = [*self.posts[:-1], dict(self.posts[-1], title="revised")]
+        for client in self.old, self.new:
+            upsert_posts(client, self.board, updated, "2026-07-16T00:30:00Z")
+        self.assertEqual(self.new.connection.total_changes - before, 5)
+        self.assertEqual(self.new.refreshes[-1][0], [1, 1, 1])
+        self.assert_same()
+
+    def test_departures_restore_exact_last_clock_even_with_overlapping_search_and_board(self):
+        board = get_target("fmkorea-bayern-board")
+        for client in self.old, self.new:
+            upsert_source(client, board, self.first)
+            client.query("""UPDATE posts SET fetched_at=last_seen_at,first_seen_at=last_seen_at,
+                            first_seen_s=NULL WHERE id%2=0""")
+        for target, page, stamp in [
+                (self.board, self.posts, self.later),
+                (self.second, self.posts[:12], "2026-07-16T00:16:00Z"),
+                (self.board, self.posts[5:], "2026-07-16T00:20:00Z"),
+                (board, self.posts[1:5], "2026-07-16T00:21:00Z"),
+                (self.second, self.posts[8:19], "2026-07-16T00:31:00Z")]:
+            for client in self.old, self.new:
+                upsert_posts(client, target, page, stamp)
+            self.assert_same()
+        self.assertEqual(len(self.new.query("SELECT * FROM fm_search_pages")), 2)
+        self.new.query("DELETE FROM fm_search_pages")
+        self.assertEqual(self.new.query("SELECT * FROM posts ORDER BY id"),
+                         self.old.query("SELECT * FROM posts ORDER BY id"))
+        self.assert_same()
+
+    def test_failed_gate_preserves_previous_search_membership_and_records_score_changes(self):
+        for client in self.old, self.new:
+            upsert_posts(client, self.board, self.posts, self.later)
+        frames = self.new.query("SELECT * FROM fm_search_pages")
+        changed = [dict(self.posts[0], upvotes=115, comments=17), *self.posts[1:]]
+        for client in self.old, self.new:
+            upsert_posts(client, self.board, changed, "2026-07-16T01:15:00Z")
+        self.assertEqual(self.new.refreshes[-1][0], [0, 0, 0])
+        self.assertEqual(self.new.query("SELECT * FROM fm_search_pages"), frames)
+        self.assert_same()
+
+    def test_old_arrival_cannot_regress_a_page_clock(self):
+        upsert_posts(self.new, self.board, self.posts, self.later)
+        upsert_posts(self.new, self.board, self.posts, "2026-07-16T00:14:59Z")
+        self.assertEqual(self.new.refreshes[-1][0], [0, 0, 0])
+        self.assertEqual(self.new.query(f"SELECT DISTINCT {observation_sql('last_seen_at')} AS t FROM posts"),
+                         [{"t": self.later}])
+        self.new.query("DELETE FROM fm_search_pages")
+        self.assertEqual(self.new.query("SELECT DISTINCT last_seen_at AS t FROM posts"), [{"t": self.later}])
 
     def test_fast_refresh_after_source_time_change_uses_the_stored_clock(self):
         posts = [dict(post, created_at="2026-12-18T15:00:00+09:00") for post in self.posts]
@@ -550,7 +615,7 @@ class SearchPageRefreshTests(unittest.TestCase):
         for client in self.old, self.new:
             upsert_posts(client, self.second, posts, "2026-12-18T06:20:00Z")
         self.assert_same()
-        self.assertEqual(self.new.refreshes[0][0], [1, 20])
+        self.assertEqual(self.new.refreshes[0][0], [1, 1, 0])
         rows = self.new.query("SELECT created_at FROM posts")
         self.assertEqual(rows, [{"created_at": "U001797573600"}] * 20)
 
@@ -565,7 +630,7 @@ class SearchPageRefreshTests(unittest.TestCase):
                 if not change:
                     mark_posts_deleted(client, self.board, ["2"])
                 upsert_posts(client, self.board, posts, stamp)
-            self.assertEqual(self.new.refreshes[-1][0], [0, 0])
+            self.assertEqual(self.new.refreshes[-1][0], [0, 0, 0])
             self.assert_same()
 
     def test_callback_and_duplicates_stay_on_existing_chunk_boundaries(self):
@@ -585,7 +650,8 @@ class SearchPageRefreshTests(unittest.TestCase):
             BEGIN SELECT RAISE(ABORT, 'test failure'); END;
         """)
         with self.assertRaisesRegex(sqlite3.IntegrityError, "test failure"):
-            upsert_posts(self.new, self.second, self.posts, self.later)
+            upsert_posts(self.new, self.second, [dict(r, title="changed") for r in self.posts], self.later)
+        self.assertFalse(self.new.query("SELECT * FROM fm_search_pages"))
         self.assert_same()
 
     def test_bound_parameters_and_strings_that_cannot_round_trip_as_json(self):
