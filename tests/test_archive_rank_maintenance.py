@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from crawler.archive_rank import finish_rank_maintenance
-from crawler.d1 import D1Client, D1RunBudget
+from crawler.d1 import D1Client, D1RunBudget, split_sql_statements
 from crawler.jobs.scan_new_posts import upsert_posts, upsert_source
 from crawler.targets import get_target
 from tests.test_scan_new_posts import sample_post
@@ -153,6 +153,45 @@ class RankMaintenanceWriterTests(unittest.TestCase):
         self.assertNotIn(key, keys)
         self.assertEqual(len(keys), 2)
         self.assertEqual(len(self._boundaries()), 66)
+
+    def test_scoped_repack_seeks_ties_and_counts_private_archives_across_group_edges(self):
+        statements = split_sql_statements(Path("cloudflare/archive_rank_repack.sql").read_text(encoding="utf-8"))
+        seeks = []
+        for sql in statements:
+            if "FROM posts" not in sql and "JOIN posts" not in sql:
+                continue
+            plan = self.db.execute("EXPLAIN QUERY PLAN " + sql, ["g1_0"])
+            for row in plan:
+                detail = row["detail"]
+                self.assertNotIn("SCAN p ", detail)
+                if "SEARCH p " in detail:
+                    self.assertIn("idx_posts_archive_created_at (archive_key=? AND created_at", detail)
+                    seeks.append(detail)
+        self.assertEqual(len(seeks), 7)
+        self.assertTrue(any("id>? AND id<?" in seek for seek in seeks))
+        self._seed_empty_directory()
+        seed = """INSERT INTO posts(source_key,archive_key,external_post_id,title,post_url,created_at,
+                                   created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
+            WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2096)
+            SELECT 'fixture', CASE n%3 WHEN 0 THEN 'dcinside-zeus-pride'
+                   WHEN 1 THEN 'dcinside-singularity' ELSE 'dcinside-agent-stack' END,
+                   n,'title','url','2026-12-16T00:00:00Z','','','','','test' FROM seq"""
+        with patch.object(D1Client, "_request", autospec=True, side_effect=self._request):
+            self.client.execute(seed)
+        self.assertEqual(self._repack(), "repacked")
+        self.db.execute("UPDATE posts SET status='hidden' WHERE id BETWEEN 1041 AND 1051")
+        self.db.commit()
+        self.assertEqual(self._repack(), "repacked")
+        self.assertEqual(self._rank()["mode"], "validating")
+        cells = {row[0]: json.loads(row[1]) for row in
+                 self.db.execute("SELECT group_key,cells_json FROM archive_rank_groups")}
+        edges = self._boundaries()
+        self.assertEqual(len(cells), 3)
+        for i, (date, post_id, group_key, slot) in enumerate(edges):
+            end = edges[i + 1][1] if i + 1 < len(edges) else 2100
+            counts = dict(self.db.execute("""SELECT 'a'||hex(archive_key),count(*) FROM posts
+                WHERE status='active' AND id>=? AND id<? GROUP BY archive_key""", [post_id, end]))
+            self.assertEqual(cells[group_key][slot], [date, post_id, sum(counts.values()), counts])
 
     def test_undersized_interior_cell_requires_full_repack_even_if_last_cell_is_large(self):
         self._seed_group()

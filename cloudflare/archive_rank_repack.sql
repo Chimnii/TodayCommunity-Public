@@ -57,11 +57,16 @@ INSERT INTO archive_rank_build(group_key, entry, cells)
   ), tail_rows AS MATERIALIZED (
     SELECT created_at, id, archive_key, (row_number() OVER (ORDER BY created_at,id) - 1) AS pos
     FROM (
-      SELECT p.created_at, p.id, p.archive_key FROM ready r CROSS JOIN posts p INDEXED BY idx_posts_active_created
-      WHERE p.status = 'active' AND p.created_at = r.lower_at AND p.id >= r.lower_id
+      -- Seek once per archive, including private archives. The bounded
+      -- result is ordered globally by the outer window, not by archive.
+      SELECT p.created_at, p.id, p.archive_key FROM ready r CROSS JOIN archives a
+      CROSS JOIN posts p INDEXED BY idx_posts_archive_created_at
+      WHERE p.archive_key = a.archive_key AND p.status = 'active'
+        AND p.created_at = r.lower_at AND p.id >= r.lower_id
       UNION ALL
-      SELECT p.created_at, p.id, p.archive_key FROM ready r CROSS JOIN posts p INDEXED BY idx_posts_active_created
-      WHERE p.status = 'active' AND p.created_at > r.lower_at
+      SELECT p.created_at, p.id, p.archive_key FROM ready r CROSS JOIN archives a
+      CROSS JOIN posts p INDEXED BY idx_posts_archive_created_at
+      WHERE p.archive_key = a.archive_key AND p.status = 'active' AND p.created_at > r.lower_at
       LIMIT 97
     )
   ), checks AS (
@@ -117,9 +122,9 @@ INSERT INTO archive_rank_build(group_key, entry, cells)
        )
        WHERE id = 1 AND mode IN ('validating', 'public') AND g.needs_work = 1 AND g.group_key = ?1
          AND (SELECT SUM(json_extract(value, '$[2]')) FROM json_each(g.cells_json)) <= 8192),
-  numbered AS MATERIALIZED (
+  numbered AS (
     SELECT created_at, id, archive_key,
-           (row_number() OVER (ORDER BY created_at, id) - 1) / 16 AS cell
+           row_number() OVER (ORDER BY created_at, id) - 1 AS pos
     FROM (WITH upper_edge AS MATERIALIZED (
          SELECT b.lower_at, b.lower_id FROM scope CROSS JOIN archive_rank_boundaries AS b
          WHERE (b.lower_at, b.lower_id) > (scope.lower_at, scope.lower_id)
@@ -129,24 +134,34 @@ INSERT INTO archive_rank_build(group_key, entry, cells)
          SELECT scope.lower_at, scope.lower_id, COALESCE(upper_edge.lower_at, char(1114111)) AS upper_at,
            COALESCE(upper_edge.lower_id, 0) AS upper_id FROM scope LEFT JOIN upper_edge ON 1
        )
-       SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN posts AS p INDEXED BY idx_posts_active_created
-       WHERE p.status = 'active' AND p.created_at = bounds.lower_at AND p.id >= bounds.lower_id
+       SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN archives a
+       CROSS JOIN posts AS p INDEXED BY idx_posts_archive_created_at
+       WHERE p.archive_key = a.archive_key AND p.status = 'active'
+         AND p.created_at = bounds.lower_at AND p.id >= bounds.lower_id
          AND p.id < CASE WHEN bounds.lower_at = bounds.upper_at THEN bounds.upper_id ELSE 9007199254740992 END
        UNION ALL
-       SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN posts AS p INDEXED BY idx_posts_active_created
-       WHERE p.status = 'active' AND p.created_at > bounds.lower_at AND p.created_at < bounds.upper_at
+       SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN archives a
+       CROSS JOIN posts AS p INDEXED BY idx_posts_archive_created_at
+       WHERE p.archive_key = a.archive_key AND p.status = 'active'
+         AND p.created_at > bounds.lower_at AND p.created_at < bounds.upper_at
        UNION ALL
-       SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN posts AS p INDEXED BY idx_posts_active_created
-       WHERE p.status = 'active' AND bounds.lower_at < bounds.upper_at
+       SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN archives a
+       CROSS JOIN posts AS p INDEXED BY idx_posts_archive_created_at
+       WHERE p.archive_key = a.archive_key AND p.status = 'active' AND bounds.lower_at < bounds.upper_at
          AND p.created_at = bounds.upper_at AND p.id < bounds.upper_id
        LIMIT 8193)
   ),
-  sliced AS (
-    SELECT cell / 64 AS part, cell % 64 AS slot, archive_key, COUNT(*) AS n
-    FROM numbered GROUP BY cell, archive_key
+  -- Keep the first key while counting each 16-row cell. Both fields
+  -- come from the same position, even when several archives share a time.
+  sliced AS MATERIALIZED (
+    SELECT pos / 1024 AS part, (pos / 16) % 64 AS slot, archive_key, COUNT(*) AS n,
+      MAX(CASE WHEN pos % 16 = 0 THEN created_at END) AS first_at,
+      MAX(CASE WHEN pos % 16 = 0 THEN id END) AS first_id
+    FROM numbered GROUP BY pos / 16, archive_key
   ),
   cell_stats AS (
-    SELECT part, slot, SUM(n) AS n, json_group_object('a' || hex(archive_key), n) AS archives
+    SELECT part, slot, MAX(first_at) AS created_at, MAX(first_id) AS id,
+           SUM(n) AS n, json_group_object('a' || hex(archive_key), n) AS archives
     FROM sliced GROUP BY part, slot
   ),
   group_counts AS (
@@ -154,20 +169,14 @@ INSERT INTO archive_rank_build(group_key, entry, cells)
       SELECT part, archive_key, SUM(n) AS n FROM sliced GROUP BY part, archive_key
     ) GROUP BY part
   ),
-  cell_starts AS (
-    SELECT cell, created_at, id FROM (
-      SELECT *, row_number() OVER (PARTITION BY cell ORDER BY created_at, id) AS position
-      FROM numbered
-    ) WHERE position = 1
-  ),
   cells AS (
     SELECT part, slot,
       CASE WHEN part = 0 AND slot = 0 THEN scope.lower_at ELSE created_at END AS lower_at,
       CASE WHEN part = 0 AND slot = 0 THEN scope.lower_id ELSE id END AS lower_id,
       n, archives
-    FROM cell_stats JOIN cell_starts ON cell = part * 64 + slot CROSS JOIN scope
+    FROM cell_stats CROSS JOIN scope
     UNION ALL
-    SELECT 0, 0, lower_at, lower_id, 0, '{}' FROM scope WHERE NOT EXISTS (SELECT 1 FROM numbered)
+    SELECT 0, 0, lower_at, lower_id, 0, '{}' FROM scope WHERE NOT EXISTS (SELECT 1 FROM sliced)
   )
   SELECT 'g' || revision || '_' || part,
      json_array(MAX(CASE WHEN slot = 0 THEN cells.lower_at END),

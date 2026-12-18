@@ -112,7 +112,7 @@ CREATE INDEX IF NOT EXISTS idx_sources_archive
 
 -- Page-sized archive reads need both the visibility predicate and the complete
 -- keyset order in the index. Multi-archive feeds merge the same per-archive
--- seeks. Only the rank directory rebuild requires a global date index.
+-- seeks. Rank maintenance also reads bounded ranges of this covering index.
 CREATE INDEX IF NOT EXISTS idx_posts_archive_created_at
   ON posts (archive_key, created_at DESC, id DESC)
   WHERE status = 'active';
@@ -123,10 +123,6 @@ CREATE INDEX IF NOT EXISTS idx_posts_archive_upvotes
 
 CREATE INDEX IF NOT EXISTS idx_posts_archive_comments
   ON posts (archive_key, comments DESC, created_at DESC, id DESC)
-  WHERE status = 'active';
-
-CREATE INDEX IF NOT EXISTS idx_posts_active_created
-  ON posts (created_at DESC, id DESC)
   WHERE status = 'active';
 
 -- Only hidden news rows participate; normal collection adds no index writes.

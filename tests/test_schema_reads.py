@@ -36,7 +36,7 @@ class SchemaBatchTests(unittest.TestCase):
                 self.assertEqual(inspect(client), expected)
                 self.assertLessEqual(client.requests, 6)
                 if inspect is inspect_schema:
-                    raw.query("DROP INDEX idx_posts_active_created")
+                    raw.query("DROP INDEX idx_posts_archive_created_at")
                 else:
                     raw.query("UPDATE archives SET is_public = 0 WHERE archive_key = 'game-news'")
                 self.assertEqual(inspect(client), inspect(raw))

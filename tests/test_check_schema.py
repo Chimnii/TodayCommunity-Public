@@ -136,9 +136,9 @@ class SchemaPreflightTests(unittest.TestCase):
         client.query = query
         self.assertTrue(validate_schema(client)["valid"])
         self.assertEqual(sum("FROM sqlite_schema" in sql for sql in queries), 1)
-        client.connection.execute("DROP INDEX idx_posts_active_created")
+        client.connection.execute("DROP INDEX idx_posts_archive_created_at")
         client.connection.execute(
-            "CREATE INDEX idx_posts_active_created ON posts (created_at DESC, id DESC) "
+            "CREATE INDEX idx_posts_archive_created_at ON posts (archive_key,created_at DESC,id DESC) "
             "WHERE status = 'deleted'"
         )
         queries.clear()
@@ -581,8 +581,8 @@ class SchemaPreflightTests(unittest.TestCase):
     def test_required_partial_indexes_reject_wrong_status_predicates(self) -> None:
         cases = (
             (
-                "idx_posts_active_created",
-                "created_at DESC, id DESC",
+                "idx_posts_archive_upvotes",
+                "archive_key, upvotes DESC, created_at DESC, id DESC",
             ),
             (
                 "idx_posts_archive_created_at",
@@ -613,11 +613,11 @@ class SchemaPreflightTests(unittest.TestCase):
 
     def test_required_partial_predicate_normalizes_sql_whitespace_and_case(self) -> None:
         client = SqliteClient()
-        client.connection.execute("DROP INDEX idx_posts_active_created")
+        client.connection.execute("DROP INDEX idx_posts_archive_created_at")
         client.connection.execute(
             """
-            CREATE INDEX idx_posts_active_created
-            ON posts (created_at DESC, id DESC)
+            CREATE INDEX idx_posts_archive_created_at
+            ON posts (archive_key, created_at DESC, id DESC)
             WHERE STATUS    =    'active'
             """
         )
@@ -673,8 +673,8 @@ class SchemaPreflightTests(unittest.TestCase):
     def test_required_indexes_reject_non_binary_key_collations(self) -> None:
         cases = (
             (
-                "idx_posts_active_created",
-                "created_at COLLATE NOCASE DESC, id DESC",
+                "idx_posts_archive_comments",
+                "archive_key, comments DESC, created_at COLLATE NOCASE DESC, id DESC",
             ),
             (
                 "idx_posts_archive_created_at",
@@ -1352,35 +1352,31 @@ class SchemaPreflightTests(unittest.TestCase):
             any("SCAN source_runs" in row["detail"] for row in archive_recent_plan)
         )
 
-    def test_all_archive_exclusion_query_searches_the_archive_index(self) -> None:
+    def test_all_archive_exclusions_merge_only_the_eligible_scopes(self) -> None:
         client = SqliteClient()
-
-        plan = client.query(
-            """
-            EXPLAIN QUERY PLAN
-            SELECT id
-            FROM posts
-            WHERE EXISTS (
-              SELECT 1
-              FROM archives
-              WHERE archives.archive_key = posts.archive_key
-                AND is_public = 1
-                AND archive_key NOT IN (?, ?)
-            )
-              AND posts.status = 'active'
-            ORDER BY created_at DESC, id DESC
-            LIMIT 30
-            """,
-            ["game-news", "dcinside-agent-stack"],
-        )
-
-        self.assertTrue(
-            any(
-                "idx_posts_active_created" in row["detail"]
-                for row in plan
-            )
-        )
-        self.assertFalse(any("TEMP B-TREE" in row["detail"] for row in plan))
+        client.query("""CREATE INDEX idx_posts_active_created ON posts (created_at DESC,id DESC)
+                        WHERE status='active'""")
+        retire = (Path(__file__).resolve().parents[1] /
+                  "cloudflare/migrations/047_archive_rank_ranges.sql").read_text(encoding="utf-8")
+        keys = [row["archive_key"] for row in client.query("""
+            SELECT archive_key FROM archives WHERE is_public=1 AND archive_key NOT IN (?,?)
+            ORDER BY archive_key""", ["game-news", "dcinside-agent-stack"])]
+        self.assertGreaterEqual(len(keys), 2)
+        self.assertNotIn("dcinside-zeus-pride", keys)
+        branch = """SELECT id,created_at FROM posts WHERE archive_key=? AND status='active'
+            AND EXISTS (SELECT 1 FROM archives WHERE archives.archive_key=posts.archive_key AND is_public=1)"""
+        for attempt in range(3):
+            if attempt:
+                client.connection.executescript(retire)
+            self.assertTrue(validate_schema(client)["valid"])
+            statement = " UNION ALL ".join([branch] * len(keys))
+            plan = client.query(f"EXPLAIN QUERY PLAN {statement} ORDER BY created_at DESC,id DESC "
+                                f"LIMIT 30 /* {attempt} */", keys)
+            details = "\n".join(row["detail"] for row in plan)
+            self.assertEqual(details.count("idx_posts_archive_created_at"), len(keys), details)
+            self.assertNotIn("TEMP B-TREE", details)
+            self.assertNotIn("SCAN posts", details)
+        self.assertNotIn("idx_posts_active_created", {r["name"] for r in client.query("PRAGMA index_list(posts)")})
 
     def test_archive_keyset_plans_use_active_partial_sort_indexes(self) -> None:
         client = SqliteClient()
@@ -1402,12 +1398,6 @@ class SchemaPreflightTests(unittest.TestCase):
                 "comments DESC, created_at DESC, id DESC",
                 "idx_posts_archive_comments",
                 ["dcinside-singularity"],
-            ),
-            (
-                "status = 'active'",
-                "created_at DESC, id DESC",
-                "idx_posts_active_created",
-                [],
             ),
         )
 
@@ -1481,7 +1471,6 @@ class SchemaPreflightTests(unittest.TestCase):
                 ("source_key=? AND external_post_id=?", [key, "3"], "source_key=? AND external_post_id=?"),
                 ("status='active' AND archive_key=? ORDER BY created_at DESC,id DESC LIMIT 31",
                  [key], "idx_posts_archive_created_at"),
-                ("status='active' ORDER BY created_at DESC,id DESC LIMIT 31", [], "idx_posts_active_created"),
             ]:
                 plan = client.query(f"EXPLAIN QUERY PLAN SELECT id FROM posts WHERE {clause} /* {attempt} */", args)
                 detail = " ".join(row["detail"] for row in plan)
@@ -1489,23 +1478,15 @@ class SchemaPreflightTests(unittest.TestCase):
                 self.assertNotIn("TEMP B-TREE", detail)
         self.assertNotIn("idx_posts_source_created_at", {row["name"] for row in client.query("PRAGMA index_list(posts)")})
 
-    def test_missing_active_keyset_index_fails_preflight(self) -> None:
-        definition = """CREATE INDEX IF NOT EXISTS idx_posts_active_created
-  ON posts (created_at DESC, id DESC)
-  WHERE status = 'active';
-
-"""
-        self.assertIn(definition, SCHEMA)
-        client = SqliteClient(SCHEMA.replace(definition, "", 1))
-
+    def test_global_index_does_not_mask_a_missing_archive_clock(self) -> None:
+        client = SqliteClient()
+        client.query("DROP INDEX idx_posts_archive_created_at")
+        client.query("CREATE INDEX idx_posts_active_created ON posts(created_at DESC,id DESC) "
+                     "WHERE status='active'")
         with self.assertRaises(SchemaValidationError) as caught:
             validate_schema(client)
-
-        self.assertIn(
-            "table 'posts' is missing required index "
-            "'idx_posts_active_created' on (created_at, id)",
-            caught.exception.report["errors"],
-        )
+        self.assertTrue(any("missing required index 'idx_posts_archive_created_at'" in error
+                            for error in caught.exception.report["errors"]))
 
     def test_missing_archive_canonical_unique_constraint_fails(self) -> None:
         fragment = "  UNIQUE(archive_key, canonical_post_key),\n"

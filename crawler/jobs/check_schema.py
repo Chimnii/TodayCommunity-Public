@@ -154,20 +154,11 @@ REQUIRED_INDEXES: Dict[str, Dict[str, Tuple[str, ...]]] = {
     },
 }
 
-REQUIRED_PARTIAL_INDEXES: Dict[str, Dict[str, Tuple[str, ...]]] = {
-    "posts": {
-        "idx_posts_active_created": ("created_at", "id"),
-    },
-}
-
 REQUIRED_INDEX_DIRECTIONS: Dict[str, Dict[str, Tuple[str, ...]]] = {
     "crawl_runs": {
         LEGACY_RUN_INDEX: ("ASC", "ASC", "DESC"),
         BLOCKED_RUN_INDEX: ("ASC", "ASC", "DESC"),
         "idx_crawl_runs_source_id": ("ASC", "DESC"),
-    },
-    "posts": {
-        "idx_posts_active_created": ("DESC", "DESC"),
     },
 }
 
@@ -297,7 +288,7 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
     client = prime_schema_reads(
         client, present.intersection(REQUIRED_TABLES),
         extended_indexes={name for requirements in (
-            REQUIRED_INDEXES, REQUIRED_PARTIAL_INDEXES, REQUIRED_INDEX_VARIANTS
+            REQUIRED_INDEXES, REQUIRED_INDEX_VARIANTS
         ) for indexes in requirements.values() for name in indexes} | {BLOCKED_RUN_INDEX},
     )
     # sqlite_schema has no name index: individual lookups each scan the catalog.
@@ -320,10 +311,7 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
             f"PRAGMA index_list({_quote_identifier(table_name)})"
         )
         unique_keys = _unique_keys(client, index_rows)
-        fixed_index_columns = {
-            **REQUIRED_INDEXES.get(table_name, {}),
-            **REQUIRED_PARTIAL_INDEXES.get(table_name, {}),
-        }
+        fixed_index_columns = dict(REQUIRED_INDEXES.get(table_name, {}))
         # During rollout, validate the replacement before the full index
         # goes away. A malformed partial index must not hide behind the old one.
         if table_name == "crawl_runs" and any(row.get("name") == BLOCKED_RUN_INDEX for row in index_rows):
@@ -400,9 +388,7 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
 
         for index_name, expected_columns in fixed_index_columns.items():
             actual = required_indexes.get(index_name)
-            expected_partial = int(
-                index_name in REQUIRED_PARTIAL_INDEXES.get(table_name, {}) or index_name == BLOCKED_RUN_INDEX
-            )
+            expected_partial = int(index_name == BLOCKED_RUN_INDEX)
             if actual is None:
                 errors.append(
                     f"table {table_name!r} is missing required index "
