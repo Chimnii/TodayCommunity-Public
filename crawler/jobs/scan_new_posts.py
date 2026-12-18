@@ -18,7 +18,7 @@ from crawler.archive_stats import (
     stats_mutation_statements,
 )
 from crawler.config import get_env, get_required_env, is_truthy
-from crawler.post_fields import compact_post_url
+from crawler.post_fields import compact_post_url, post_time_key
 from crawler.dc_curation import CURATED_SOURCES, stage_observations
 from crawler.d1 import (
     D1Client,
@@ -386,7 +386,7 @@ def _refresh_search_page(client, target, posts, checked_at):
                 or post["created_at_precision"] not in TIME_PRECISIONS):
             return False
         seen.add(key)
-        keys.extend((key, canonicalize_utc_text(post["created_at"]), post["upvotes"], post["comments"]))
+        keys.extend((key, post_time_key(post["created_at"]), post["upvotes"], post["comments"]))
         fields = {name: post[name] for name in _CONTENT_FIELDS}
         if any(not isinstance(value, str) or "\x00" in value for value in fields.values()):
             return False
@@ -461,7 +461,7 @@ def upsert_posts(
         for post in chunk:
             external_post_id = str(post["external_post_id"]).strip()
             canonical_key = canonical_post_key(target, external_post_id)
-            created_at = canonicalize_utc_text(post["created_at"])
+            created_at = post_time_key(post["created_at"])
             created_at_basis = str(post["created_at_basis"])
             created_at_precision = str(post["created_at_precision"])
             if created_at_basis not in TIME_BASES:

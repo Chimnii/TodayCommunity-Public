@@ -326,7 +326,7 @@ test("feedback seeks requested posts and full candidate hashes while preserving 
     (source_key,archive_key,external_post_id,canonical_post_key,post_url,title,
      created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by,status)
     VALUES ('game-news-inven','game-news',?,?,'https://example.test/game','title',
-            'now','now','now','now','now','test','hidden')`);
+            '2026-08-09T00:00:00Z','now','now','now','now','test','hidden')`);
   insert.run(legacyKey, `game-news:${hash}`);
   insert.run(wrongPrefix, `bad-newsx:${hash}`);
   sqlite.exec(`INSERT INTO game_news_feedback
@@ -791,9 +791,9 @@ test("private DC exclusions page seeks by gallery and returns only confirmed unp
     sqlite.exec(`INSERT OR IGNORE INTO sources(source_key,site_name,board_name,board_url)
       VALUES('dcinside-singularity','test','test','https://example.org');
       INSERT INTO posts(source_key,external_post_id,post_url,title,created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
-      VALUES('dcinside-singularity','130','https://example.org','게시됨','today','today','today','today','today','subject');
+      VALUES('dcinside-singularity','130','https://example.org','게시됨','2026-12-03T00:00:00Z','today','today','today','today','subject');
       INSERT INTO posts(source_key,external_post_id,canonical_post_key,post_url,title,created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
-      VALUES('dcinside-singularity','another-id','dcinside:thesingularity:129','https://example.org','게시됨','today','today','today','today','today','subject');
+      VALUES('dcinside-singularity','another-id','dcinside:thesingularity:129','https://example.org','게시됨','2026-12-03T00:00:00Z','today','today','today','today','subject');
       WITH RECURSIVE seq(i) AS (VALUES(1000) UNION ALL SELECT i+1 FROM seq WHERE i<10999)
         INSERT INTO dc_curation_queue(source_key,external_post_id,stage,available_at)
         SELECT 'dcinside-singularity',cast(i as text),'skipped','2026-12-03T00:00:00Z' FROM seq`);

@@ -124,6 +124,40 @@ class SqliteClient:
 
 
 class SchemaPreflightTests(unittest.TestCase):
+    def test_time_cutover_migration_refuses_conflicts_and_blocks_old_writers(self):
+        client = SqliteClient()
+        db = client.connection
+        defs = ("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name LIKE 'posts_time_%' "
+                "ORDER BY name")
+        ddl = db.execute(defs).fetchall()
+        self.assertEqual(len(ddl), 2)
+        db.executescript("DROP TRIGGER posts_time_insert; DROP TRIGGER posts_time_update;")
+        migration = (SCHEMA_PATH.parent / "migrations/048_post_time_keys.sql").read_text(encoding="utf-8")
+        sql = """INSERT INTO posts(source_key,archive_key,external_post_id,post_url,title,created_at,
+                     created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
+                 VALUES('time','dcinside-singularity',?,'url','title',?,'raw',?2,?2,?2,'test')"""
+        db.execute("INSERT INTO sources(source_key,site_name,board_name,board_url) VALUES('time','x','x','x')")
+        edge = "2026-12-18T06:00:00Z"
+        db.execute(sql, ["1", edge])
+        with self.assertRaises(sqlite3.DatabaseError):
+            db.executescript(migration)
+        self.assertEqual(db.execute(defs).fetchall(), [])
+        db.execute("UPDATE posts SET created_at='2026-12-18T05:59:59Z'")
+        db.executescript(migration)
+        self.assertEqual(db.execute(defs).fetchall(), ddl)
+        db.execute(sql, ["2", "U001797573600"])
+        db.execute("UPDATE posts SET fetched_at=?1,first_seen_at=?1,last_seen_at=?1", [edge])
+        for wrong in (edge, "2027-01-04T00:00:00Z", "U001797573599", "U253402300800",
+                      "U00179757360x", "U1797573600", "U001797573600\x00"):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "sort key"):
+                db.execute(sql, ["3", wrong])
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "sort key"):
+                db.execute("UPDATE posts SET created_at=? WHERE id=2", [wrong])
+        db.executescript(migration)
+        db.execute("UPDATE archive_stats SET active_post_count=2 WHERE archive_key='dcinside-singularity'")
+        self.assertTrue(validate_schema(client, deep_data_audit=True)["valid"])
+        self.assertEqual(db.execute("SELECT id FROM posts ORDER BY created_at DESC").fetchall(), [(2,), (1,)])
+
     def test_catalog_is_read_once_and_index_drift_is_seen_on_next_inspection(self) -> None:
         client = SqliteClient()
         queries = []
@@ -710,6 +744,8 @@ class SchemaPreflightTests(unittest.TestCase):
         client = SqliteClient(
             SCHEMA.replace(POST_TIME_METADATA_DEFINITION, "", 1)
         )
+        # Simulate a pre-011 database with original local timestamps.
+        client.connection.executescript("DROP TRIGGER posts_time_insert; DROP TRIGGER posts_time_update;")
         client.query(
             """
             UPDATE archives
@@ -958,6 +994,7 @@ class SchemaPreflightTests(unittest.TestCase):
 
     def test_noncanonical_post_timestamp_fails_preflight(self) -> None:
         client = SqliteClient()
+        client.connection.execute("DROP TRIGGER posts_time_insert")  # simulate pre-048 data
         client.query(
             """
             INSERT INTO sources (
@@ -1458,7 +1495,7 @@ class SchemaPreflightTests(unittest.TestCase):
             client.query("""INSERT INTO posts(source_key,archive_key,external_post_id,post_url,title,created_at,
                             created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by,status)
                             VALUES(?,?,?,'test','test',?,'','','','','test',?)""",
-                         [key, key, str(n), "2026-12-13" if n >= 3 else "2026-12-12", status])
+                         [key, key, str(n), "2026-12-13T00:00:00Z" if n >= 3 else "2026-12-12T00:00:00Z", status])
         for attempt in range(3):
             if attempt:
                 client.connection.executescript(migration)

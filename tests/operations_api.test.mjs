@@ -129,7 +129,7 @@ test("old attempts wait for listing while fresh attempts, scheduled retries and 
   db.sqlite.exec(`INSERT INTO posts(source_key,archive_key,canonical_post_key,external_post_id,post_url,
     subject,title,created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by,status)
     VALUES('ai-practice-hermes','ai-practice','ai-practice:published','published','PRIVATE','',
-      'PRIVATE','2026-01-01','','2026-01-01','2026-01-01','2026-01-01','ai','hidden');`);
+      'PRIVATE','2026-01-01T00:00:00Z','','2026-01-01','2026-01-01','2026-01-01','ai','hidden');`);
   db.sqlite.prepare("INSERT INTO operations_lanes VALUES('ai',?,?)").run(now,
     JSON.stringify({ history: { status: "success", at: now, reports: 2, token: "PRIVATE" } }));
   const data = await (await get(db)).json();

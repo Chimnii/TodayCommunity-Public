@@ -541,6 +541,18 @@ class SearchPageRefreshTests(unittest.TestCase):
         self.assertEqual(self.new.connection.total_changes, before)
         self.assert_same()
 
+    def test_fast_refresh_after_source_time_change_uses_the_stored_clock(self):
+        posts = [dict(post, created_at="2026-12-18T15:00:00+09:00") for post in self.posts]
+        for client in self.old, self.new:
+            upsert_posts(client, self.board, posts, "2026-12-18T06:10:00Z")
+        self.new.refreshes.clear()
+        for client in self.old, self.new:
+            upsert_posts(client, self.second, posts, "2026-12-18T06:20:00Z")
+        self.assert_same()
+        self.assertEqual(self.new.refreshes[0][0], [1, 20])
+        rows = self.new.query("SELECT created_at FROM posts")
+        self.assertEqual(rows, [{"created_at": "U001797573600"}] * 20)
+
     def test_partial_matches_take_the_original_path_without_early_updates(self):
         for i, change in enumerate((
             {"upvotes": 8}, {"comments": 11}, {"created_at": "2026-07-15T15:02:00Z"},
@@ -1475,7 +1487,7 @@ class BatchedPostUpsertTests(unittest.TestCase):
                 "https://example.com/legacy",
                 "기존",
                 "legacy title",
-                checked_at,
+                "2026-07-22T00:00:00Z",
                 checked_at,
                 4,
                 0,
