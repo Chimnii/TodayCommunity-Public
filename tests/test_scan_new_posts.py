@@ -531,6 +531,43 @@ class SearchPageRefreshTests(unittest.TestCase):
             sql = "SELECT * FROM " + table + " ORDER BY rowid"
             self.assertEqual(self.new.query(sql), self.old.query(sql))
 
+    def test_departures_seek_post_ids_even_with_a_large_canonical_index(self):
+        # Reproduce a database upgraded via 002, including the explicit
+        # canonical index. Test both an install over 052 and fresh DDL.
+        db = self.new.connection
+        sql_dir = Path(__file__).resolve().parents[1] / "cloudflare" / "migrations"
+        triggers = "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name LIKE 'fm_search_%' ORDER BY 1"
+        expected = list(db.execute(triggers))
+        db.executescript("DROP TRIGGER fm_search_leave; DROP TRIGGER fm_search_clear;")
+        db.executescript((sql_dir / "052_fm_search_pages.sql").read_text(encoding="utf-8"))
+        upsert_posts(self.new, self.board, self.posts, self.later)
+        frame = self.new.query("SELECT * FROM fm_search_pages")
+        for _ in range(2):
+            db.executescript((sql_dir / "053_fm_search_seeks.sql").read_text(encoding="utf-8"))
+            self.assertEqual(list(db.execute(triggers)), expected)
+            self.assertEqual(self.new.query("SELECT * FROM fm_search_pages"), frame)
+        db.executescript("""
+            CREATE UNIQUE INDEX idx_posts_archive_canonical ON posts(archive_key,canonical_post_key);
+            WITH RECURSIVE ids(i) AS (VALUES(1000) UNION ALL SELECT i+1 FROM ids WHERE i<11000)
+            INSERT INTO posts (source_key,archive_key,canonical_post_key,external_post_id,
+                post_url,title,created_at,created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)
+            SELECT p.source_key,p.archive_key,'other:'||i,cast(i as text),
+                p.post_url,p.title,p.created_at,p.created_at_raw,p.fetched_at,p.first_seen_at,p.last_seen_at,p.qualifies_by
+            FROM ids CROSS JOIN posts p WHERE p.id=1;
+        """)
+        # Bound VM work, including the trigger subprograms. A full range
+        # walk of the 10,001 distractors cannot finish within this allowance.
+        for sql in ("UPDATE fm_search_pages SET stamps=stamps",
+                    """UPDATE fm_search_pages SET stamps=json_remove(stamps,'$."1"')""",
+                    "DELETE FROM fm_search_pages"):
+            db.set_progress_handler(lambda: 1, 12000)
+            try:
+                db.execute(sql)
+            finally:
+                db.set_progress_handler(None, 0)
+        self.assertEqual(db.execute("SELECT count(*) FROM posts WHERE last_seen_at=?", (self.later,)).fetchone()[0], 20)
+        self.assertEqual(db.execute("SELECT count(*) FROM posts").fetchone()[0], 10021)
+
     def test_unchanged_scores_keep_latest_urls_titles_and_exact_clocks(self):
         changed = [{**post, "title": '두 번째 "검색" 결과 🔵', "subject": "바꾸지 않음",
                     "post_url": post["post_url"] + "?other=1", "created_at_raw": "다른 표기"}
