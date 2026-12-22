@@ -3,7 +3,33 @@ from __future__ import annotations
 
 import errno
 import time
+from functools import lru_cache
+from pathlib import Path
 from urllib.error import HTTPError, URLError
+
+from crawler.d1 import split_sql_statements
+
+
+@lru_cache(maxsize=1)
+def _order_columns() -> tuple[tuple[str, str], ...]:
+    # The same column name and index shape can conceal different clocks or
+    # tab mappings. Compare the generated definitions without scanning posts.
+    migration = Path(__file__).resolve().parents[1] / "cloudflare/migrations/056_archive_order_time.sql"
+    columns = []
+    for sql in split_sql_statements(migration.read_text(encoding="utf-8")):
+        if sql.startswith("ALTER TABLE "):
+            table, definition = sql.removeprefix("ALTER TABLE ").split(" ADD COLUMN ", 1)
+            columns.append((table, " ".join(definition.split())))
+    if len(columns) != 4:
+        raise ValueError("Incomplete archive ordering migration")
+    return tuple(columns)
+
+
+def archive_order_errors(definitions):
+    """Verify the tab mappings on both tables and the two virtual seek keys."""
+    for table, definition in _order_columns():
+        if definition not in " ".join(definitions.get(table, "").split()):
+            yield f"table {table!r} needs the generated {definition.split()[0]} column from migration 056"
 
 
 class _SchemaPragmas:

@@ -17,7 +17,7 @@ INSERT INTO archive_rank_build(group_key, entry, cells)
     FROM tip t CROSS JOIN archive_rank_groups g CROSS JOIN archive_rank_state s
     WHERE t.group_key = ?1 AND g.group_key = t.group_key AND g.needs_work = 1
       AND s.id = 1 AND s.mode IN ('validating','public')
-  ), ready AS MATERIALIZED (
+  ), eligible AS MATERIALIZED (
     SELECT *, json_extract(entry,'$[0]') AS start_at, json_extract(entry,'$[1]') AS start_id
     FROM target
     WHERE slot BETWEEN 4 AND 61 AND cell_key = 'c' || slot
@@ -41,16 +41,25 @@ INSERT INTO archive_rank_build(group_key, entry, cells)
           )
         )
       )
+  ), ready AS MATERIALIZED (
+    -- Leave the directory's wire keys intact. The empty first boundary
+    -- precedes the earliest timestamp supported by SQLite.
+    SELECT *, CASE WHEN start_at = '' THEN -62167219201
+           WHEN substr(start_at,1,1) = 'U' THEN CAST(substr(start_at,2) AS INTEGER)
+           ELSE unixepoch(start_at) END AS start_s,
+       CASE WHEN lower_at = '' THEN -62167219201
+           WHEN substr(lower_at,1,1) = 'U' THEN CAST(substr(lower_at,2) AS INTEGER)
+           ELSE unixepoch(lower_at) END AS lower_s
+    FROM eligible
   ), observed AS MATERIALIZED (
-    -- Verify all archive totals (including private archives) from covering
-    -- index ranges. Split the timestamp tie so a large tie is still a seek.
+    -- Count every archive, including private archives. Split timestamp ties.
     SELECT a.archive_key, (SELECT count(*) FROM (
-      SELECT 1 FROM posts p INDEXED BY idx_posts_archive_created_at
-      WHERE p.archive_key = a.archive_key AND p.status = 'active'
-        AND p.created_at = r.start_at AND p.id >= r.start_id
+      SELECT 1 FROM posts p INDEXED BY idx_posts_order_created_at
+      WHERE p.archive_slot = a.archive_slot AND p.archive_key = a.archive_key AND p.status = 'active'
+        AND p.order_s = r.start_s AND p.order_id >= r.start_id
       UNION ALL
-      SELECT 1 FROM posts p INDEXED BY idx_posts_archive_created_at
-      WHERE p.archive_key = a.archive_key AND p.status = 'active' AND p.created_at > r.start_at
+      SELECT 1 FROM posts p INDEXED BY idx_posts_order_created_at
+      WHERE p.archive_slot = a.archive_slot AND p.archive_key = a.archive_key AND p.status = 'active' AND p.order_s > r.start_s
       LIMIT 2049
     )) AS n
     FROM ready r CROSS JOIN archives a
@@ -60,13 +69,13 @@ INSERT INTO archive_rank_build(group_key, entry, cells)
       -- Seek once per archive, including private archives. The bounded
       -- result is ordered globally by the outer window, not by archive.
       SELECT p.created_at, p.id, p.archive_key FROM ready r CROSS JOIN archives a
-      CROSS JOIN posts p INDEXED BY idx_posts_archive_created_at
-      WHERE p.archive_key = a.archive_key AND p.status = 'active'
-        AND p.created_at = r.lower_at AND p.id >= r.lower_id
+      CROSS JOIN posts p INDEXED BY idx_posts_order_created_at
+      WHERE p.archive_slot = a.archive_slot AND p.archive_key = a.archive_key AND p.status = 'active'
+        AND p.order_s = r.lower_s AND p.order_id >= r.lower_id
       UNION ALL
       SELECT p.created_at, p.id, p.archive_key FROM ready r CROSS JOIN archives a
-      CROSS JOIN posts p INDEXED BY idx_posts_archive_created_at
-      WHERE p.archive_key = a.archive_key AND p.status = 'active' AND p.created_at > r.lower_at
+      CROSS JOIN posts p INDEXED BY idx_posts_order_created_at
+      WHERE p.archive_slot = a.archive_slot AND p.archive_key = a.archive_key AND p.status = 'active' AND p.order_s > r.lower_s
       LIMIT 97
     )
   ), checks AS (
@@ -131,24 +140,31 @@ INSERT INTO archive_rank_build(group_key, entry, cells)
            AND b.group_key <> ?1
          ORDER BY b.lower_at, b.lower_id LIMIT 1
        ), bounds AS MATERIALIZED (
-         SELECT scope.lower_at, scope.lower_id, COALESCE(upper_edge.lower_at, char(1114111)) AS upper_at,
-           COALESCE(upper_edge.lower_id, 0) AS upper_id FROM scope LEFT JOIN upper_edge ON 1
+         -- An open upper bound is one second after 9999-12-31T23:59:59Z.
+         SELECT scope.lower_id, CASE WHEN scope.lower_at = '' THEN -62167219201
+           WHEN substr(scope.lower_at,1,1) = 'U' THEN CAST(substr(scope.lower_at,2) AS INTEGER)
+           ELSE unixepoch(scope.lower_at) END AS lower_s,
+           CASE WHEN upper_edge.lower_at IS NULL THEN 253402300800
+           WHEN substr(upper_edge.lower_at,1,1) = 'U' THEN CAST(substr(upper_edge.lower_at,2) AS INTEGER)
+           ELSE unixepoch(upper_edge.lower_at) END AS upper_s,
+           COALESCE(upper_edge.lower_id, 0) AS upper_id
+         FROM scope LEFT JOIN upper_edge ON 1
        )
        SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN archives a
-       CROSS JOIN posts AS p INDEXED BY idx_posts_archive_created_at
-       WHERE p.archive_key = a.archive_key AND p.status = 'active'
-         AND p.created_at = bounds.lower_at AND p.id >= bounds.lower_id
-         AND p.id < CASE WHEN bounds.lower_at = bounds.upper_at THEN bounds.upper_id ELSE 9007199254740992 END
+       CROSS JOIN posts AS p INDEXED BY idx_posts_order_created_at
+       WHERE p.archive_slot = a.archive_slot AND p.archive_key = a.archive_key AND p.status = 'active'
+         AND p.order_s = bounds.lower_s AND p.order_id >= bounds.lower_id
+         AND p.order_id < CASE WHEN bounds.lower_s = bounds.upper_s THEN bounds.upper_id ELSE 9007199254740992 END
        UNION ALL
        SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN archives a
-       CROSS JOIN posts AS p INDEXED BY idx_posts_archive_created_at
-       WHERE p.archive_key = a.archive_key AND p.status = 'active'
-         AND p.created_at > bounds.lower_at AND p.created_at < bounds.upper_at
+       CROSS JOIN posts AS p INDEXED BY idx_posts_order_created_at
+       WHERE p.archive_slot = a.archive_slot AND p.archive_key = a.archive_key AND p.status = 'active'
+         AND p.order_s > bounds.lower_s AND p.order_s < bounds.upper_s
        UNION ALL
        SELECT p.created_at, p.id, p.archive_key FROM bounds CROSS JOIN archives a
-       CROSS JOIN posts AS p INDEXED BY idx_posts_archive_created_at
-       WHERE p.archive_key = a.archive_key AND p.status = 'active' AND bounds.lower_at < bounds.upper_at
-         AND p.created_at = bounds.upper_at AND p.id < bounds.upper_id
+       CROSS JOIN posts AS p INDEXED BY idx_posts_order_created_at
+       WHERE p.archive_slot = a.archive_slot AND p.archive_key = a.archive_key AND p.status = 'active' AND bounds.lower_s < bounds.upper_s
+         AND p.order_s = bounds.upper_s AND p.order_id < bounds.upper_id
        LIMIT 8193)
   ),
   -- Keep the first key while counting each 16-row cell. Both fields

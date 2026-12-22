@@ -1,4 +1,4 @@
-import { rankStateSql, readRankedPage } from "../_archive-rank.js";
+import { rankStateSql, readRankedPage, orderSeconds } from "../_archive-rank.js";
 import { archivedTitleMatcher, fmObservation, fmPostLink, hydratePosts, PostArchiveUnavailable } from "../_post-archive.js";
 
 const DEFAULT_TARGET = "dcinside-singularity";
@@ -258,10 +258,11 @@ function buildCandidateFilter(query, minUpvotes, minComments, subject, topicId) 
 function buildOrderClause(sort, direction = "next", id = "id") {
   const primaryColumn = SORT_COLUMNS[sort] ?? SORT_COLUMNS.created_at;
   const order = direction === "previous" ? "ASC" : "DESC";
-  if (isDateSort(primaryColumn)) {
+  if (primaryColumn === "first_published_at") {
     return `${primaryColumn} ${order}, ${id} ${order}`;
   }
-  return `${primaryColumn} ${order}, created_at ${order}, ${id} ${order}`;
+  const prefix = primaryColumn === "created_at" ? "" : `${primaryColumn} ${order}, `;
+  return `${prefix}order_s ${order}, order_id ${order}`;
 }
 
 function buildCacheKey(
@@ -424,6 +425,7 @@ function decodeCursor(rawValue, expectedSignature, sort) {
     ) {
       return false;
     }
+    if (sort !== "first_published_at") orderSeconds(createdAt);
     return {
       direction: payload.direction,
       page: payload.page,
@@ -440,7 +442,13 @@ function buildCursorBoundary(sort, cursor) {
     return { sql: "", bindings: [] };
   }
   const operator = (cursor.direction === "previous" ? ">" : "<") + (cursor.inclusive ? "=" : "");
-  if (isDateSort(sort)) {
+  if (sort === "created_at") {
+    return {
+      sql: `(posts.order_s, posts.order_id) ${operator} (?, ?)`,
+      bindings: [orderSeconds(cursor.key[0]), cursor.key[1]],
+    };
+  }
+  if (sort === "first_published_at") {
     const [createdAt, id] = cursor.key;
     return {
       sql: `(posts.${SORT_COLUMNS[sort]}, posts.id) ${operator} (?, ?)`,
@@ -452,9 +460,9 @@ function buildCursorBoundary(sort, cursor) {
   const column = SORT_COLUMNS[sort];
   return {
     sql: `(
-      posts.${column}, posts.created_at, posts.id
+      posts.${column}, posts.order_s, posts.order_id
     ) ${operator} (?, ?, ?)`,
-    bindings: [metric, createdAt, id],
+    bindings: [metric, orderSeconds(createdAt), id],
   };
 }
 
@@ -1100,11 +1108,18 @@ export async function onRequestGet(context) {
       );
     }
     const requestedPostIndex = batchStatements.length;
+    // Use only the allowlisted sort. AI's first publication clock retains
+    // its millisecond precision and its own partial index.
+    const compactOrder = sort !== "first_published_at";
+    const table = compactOrder ? `posts INDEXED BY idx_posts_order_${sort}` : "posts";
+    const visibility = compactOrder
+      ? "posts.archive_slot = (SELECT archive_slot FROM archives WHERE archive_key = ? AND is_public = 1)"
+      : "EXISTS (SELECT 1 FROM archives WHERE archive_key = ? AND is_public = 1)";
     const postColumns = link => `archive_key, source_key, external_post_id, subject, title, ${link},
       original_title, summary, publisher, content_kind, evidence_level,
       created_at, created_at_raw, created_at_basis, created_at_precision, first_published_at,
       upvotes, comments, qualifies_by, fetched_at, first_seen_at, first_seen_s, last_seen_at,
-      status, id AS cursor_id`;
+      status, id AS cursor_id${compactOrder ? ", order_s, order_id" : ""}`;
     const baseColumns = postColumns("post_url");
     const columns = `${postColumns(fmPostLink("posts"))}, ${fmObservation("posts")}`;
     let batchResults;
@@ -1133,12 +1148,19 @@ export async function onRequestGet(context) {
         const bindings = [];
         const queries = candidateArchives.map(archiveKey => {
           bindings.push(archiveKey, ...bound.bindings, archiveKey);
-          return `SELECT ${selection} FROM posts
+          return `SELECT ${selection} FROM ${table}
             WHERE posts.status = 'active' AND posts.archive_key = ?
             ${bound.sql ? `AND ${bound.sql}` : ""}
-            AND EXISTS (SELECT 1 FROM archives WHERE archive_key = ? AND is_public = 1)`;
+            AND ${visibility}`;
         });
-        const sql = queries.join(" UNION ALL ") || `SELECT ${selection} FROM posts WHERE 0`;
+        // Nest groups above D1's five-term limit. Keep ORDER BY and LIMIT
+        // global so SQLite can merge index scans and stop at one window.
+        const segments = [];
+        for (let i = 0; i < queries.length; i += 5) {
+          const group = queries.slice(i, i + 5).join(" UNION ALL ");
+          segments.push(queries.length > 5 ? `SELECT * FROM (${group})` : group);
+        }
+        const sql = segments.join(" UNION ALL ") || `SELECT ${selection} FROM posts WHERE 0`;
         const window = `${sql} ORDER BY ${order} LIMIT ${limit}`;
         if (!filteredMode) return db.prepare(window).bind(...bindings);
         // LIMIT stays inside the ordered index scan. Compute the match in
@@ -1156,10 +1178,10 @@ export async function onRequestGet(context) {
       batchStatements.push(filterStatement(cursor, firstLimit));
     } else {
       batchStatements.push(db.prepare(`
-        SELECT ${columns} FROM posts WHERE archive_key = ? AND status = 'active'
-        AND EXISTS (SELECT 1 FROM archives WHERE archive_key = posts.archive_key AND is_public = 1)
+        SELECT ${columns} FROM ${table} WHERE archive_key = ? AND status = 'active'
+        AND ${visibility}
         ORDER BY ${buildOrderClause(sort, direction)} LIMIT ? OFFSET ?
-      `).bind(target, visibleLimit, reversePage ? reverseOffset : offset));
+      `).bind(target, target, visibleLimit, reversePage ? reverseOffset : offset));
     }
 
     batchResults ??= await db.batch(batchStatements);
@@ -1232,7 +1254,9 @@ export async function onRequestGet(context) {
       ? makeCursor("previous", page - 1, previousBoundary, sort, signature, postRows.length === 0) : null;
     const nextCursor = sequentialMode && hasNext && nextBoundary
       ? makeCursor("next", page + 1, nextBoundary, sort, signature, postRows.length === 0) : null;
-    const posts = visibleRows.map(({ cursor_id: post_id, matches_filter: _match, ...fields }) => {
+    const posts = visibleRows.map(({
+      cursor_id: post_id, matches_filter: _match, order_s: _seconds, order_id: _orderId, ...fields
+    }) => {
       const post = { ...fields, post_id };
       return post.archive_key === "game-news"
         ? { ...post, feedback_key: String(post.external_post_id || "") } : post;

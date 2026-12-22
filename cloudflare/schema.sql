@@ -7,7 +7,17 @@ CREATE TABLE IF NOT EXISTS archives (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   content_kind TEXT NOT NULL DEFAULT 'community'
-    CHECK (content_kind IN ('community', 'article'))
+    CHECK (content_kind IN ('community', 'article')),
+  archive_slot BLOB GENERATED ALWAYS AS (
+    CASE archive_key
+      WHEN 'dcinside-singularity' THEN 0
+      WHEN 'dcinside-agent-stack' THEN 1
+      WHEN 'game-news' THEN 2
+      WHEN 'dcinside-zeus-pride' THEN 3
+      WHEN 'ai-practice' THEN 4
+      WHEN 'fmkorea-munich' THEN 5
+      ELSE archive_key END
+  ) VIRTUAL
 );
 
 INSERT OR IGNORE INTO archives (
@@ -101,6 +111,21 @@ CREATE TABLE IF NOT EXISTS posts (
   qualifies_by TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
   first_seen_s INTEGER,
+  archive_slot BLOB GENERATED ALWAYS AS (
+    CASE archive_key
+      WHEN 'dcinside-singularity' THEN 0
+      WHEN 'dcinside-agent-stack' THEN 1
+      WHEN 'game-news' THEN 2
+      WHEN 'dcinside-zeus-pride' THEN 3
+      WHEN 'ai-practice' THEN 4
+      WHEN 'fmkorea-munich' THEN 5
+      ELSE archive_key END
+  ) VIRTUAL,
+  order_s INTEGER GENERATED ALWAYS AS (
+    CASE WHEN substr(created_at,1,1)='U' THEN CAST(substr(created_at,2) AS INTEGER)
+      ELSE unixepoch(created_at) END
+  ) VIRTUAL,
+  order_id INTEGER GENERATED ALWAYS AS (id) VIRTUAL,
   UNIQUE(source_key, external_post_id),
   UNIQUE(archive_key, canonical_post_key),
   FOREIGN KEY (source_key) REFERENCES sources(source_key),
@@ -193,19 +218,19 @@ END;
 CREATE INDEX IF NOT EXISTS idx_sources_archive
   ON sources (archive_key, source_key);
 
--- Page-sized archive reads need both the visibility predicate and the complete
--- keyset order in the index. Multi-archive feeds merge the same per-archive
--- seeks. Rank maintenance also reads bounded ranges of this covering index.
-CREATE INDEX IF NOT EXISTS idx_posts_archive_created_at
-  ON posts (archive_key, created_at DESC, id DESC)
+-- See 056-058. BLOB affinity keeps fallback text keys distinct from integers.
+-- Including the generated id in tuple seeks bounds the cost of large ties.
+-- The API and rank directory keep the original archive and timestamp strings.
+CREATE INDEX IF NOT EXISTS idx_posts_order_created_at
+  ON posts (archive_slot, order_s DESC, order_id DESC)
   WHERE status = 'active';
 
-CREATE INDEX IF NOT EXISTS idx_posts_archive_upvotes
-  ON posts (archive_key, upvotes DESC, created_at DESC, id DESC)
+CREATE INDEX IF NOT EXISTS idx_posts_order_upvotes
+  ON posts (archive_slot, upvotes DESC, order_s DESC, order_id DESC)
   WHERE status = 'active';
 
-CREATE INDEX IF NOT EXISTS idx_posts_archive_comments
-  ON posts (archive_key, comments DESC, created_at DESC, id DESC)
+CREATE INDEX IF NOT EXISTS idx_posts_order_comments
+  ON posts (archive_slot, comments DESC, order_s DESC, order_id DESC)
   WHERE status = 'active';
 
 -- Only hidden news rows participate; normal collection adds no index writes.

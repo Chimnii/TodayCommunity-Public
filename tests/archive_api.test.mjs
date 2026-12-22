@@ -328,8 +328,8 @@ test("defaults to the first 30 globally counted posts and preserves recent runs"
   const postCall = findCall(database, "SELECT archive_key, source_key, external_post_id", "batch");
   assert.match(postCall.sql, /external_post_id, subject, title/);
   assert.match(postCall.sql, /status = 'active'/);
-  assert.match(postCall.sql, /ORDER BY created_at DESC, id DESC LIMIT \? OFFSET \?/);
-  assert.deepEqual(postCall.values, ["dcinside-singularity", 30, 0]);
+  assert.match(postCall.sql, /ORDER BY order_s DESC, order_id DESC LIMIT \? OFFSET \?/);
+  assert.deepEqual(postCall.values, ["dcinside-singularity", "dcinside-singularity", 30, 0]);
   assert.equal(body.posts[0].subject, "AI 소식");
 
   const runCall = findCall(database, "FROM crawl_runs", "batch");
@@ -424,7 +424,7 @@ test("applies escaped title and numeric filters before paginating with a stable 
   const expectedFilterBindings = [4, 15, selectedSubject, "%100\\%\\_\\\\%", "%100\\%\\_\\\\%"];
   assert.ok(database.calls.every(({ sql }) => !sql.includes("COUNT(")));
   const postCall = findCall(database, "SELECT archive_key, source_key, external_post_id", "batch");
-  assert.match(postCall.sql, /ORDER BY upvotes DESC, created_at DESC, id DESC/);
+  assert.match(postCall.sql, /ORDER BY upvotes DESC, order_s DESC, order_id DESC/);
   assert.match(postCall.sql, /upvotes >= \? AND comments >= \?/);
   assert.match(postCall.sql, /subject = \?/);
   assert.ok(postCall.sql.includes("title LIKE ? ESCAPE '\\'"));
@@ -464,8 +464,8 @@ test("uses deterministic keyset cursors for next and previous filtered pages", a
         ({ sql }) => sql.includes("SELECT archive_key, source_key, external_post_id")
       ).at(-1);
       assert.doesNotMatch(nextPostCall.sql, /OFFSET/i);
-      assert.match(nextPostCall.sql, /posts\.id\s*\) </);
-      assert.match(nextPostCall.sql, new RegExp(`ORDER BY ${sort} DESC`));
+      assert.match(nextPostCall.sql, /posts\.order_id\s*\) </);
+      assert.match(nextPostCall.sql, new RegExp(`ORDER BY ${sort === "created_at" ? "order_s" : sort} DESC`));
 
       database.posts = makeRows(2, 1000).reverse();
       const previousParams = new URLSearchParams(base);
@@ -483,8 +483,8 @@ test("uses deterministic keyset cursors for next and previous filtered pages", a
         ({ sql }) => sql.includes("SELECT archive_key, source_key, external_post_id")
       ).at(-1);
       assert.doesNotMatch(previousPostCall.sql, /OFFSET/i);
-      assert.match(previousPostCall.sql, /posts\.id\s*\) >/);
-      assert.match(previousPostCall.sql, new RegExp(`ORDER BY ${sort} ASC`));
+      assert.match(previousPostCall.sql, /posts\.order_id\s*\) >/);
+      assert.match(previousPostCall.sql, new RegExp(`ORDER BY ${sort === "created_at" ? "order_s" : sort} ASC`));
     });
   }
 });
@@ -1085,15 +1085,15 @@ test("clamps an out-of-range unfiltered page using the stats total", async () =>
   });
 
   const postCall = findCall(database, "SELECT archive_key, source_key, external_post_id", "batch");
-  assert.deepEqual(postCall.values, ["dcinside-singularity", 30, 0]);
+  assert.deepEqual(postCall.values, ["dcinside-singularity", "dcinside-singularity", 30, 0]);
 });
 
 test("bounds query controls and allowlists every sort expression", async (t) => {
   const sortCases = [
-    ["created_at", "ORDER BY created_at DESC, id DESC"],
-    ["upvotes", "ORDER BY upvotes DESC, created_at DESC, id DESC"],
-    ["comments", "ORDER BY comments DESC, created_at DESC, id DESC"],
-    ["title; DROP TABLE posts", "ORDER BY created_at DESC, id DESC"],
+    ["created_at", "ORDER BY order_s DESC, order_id DESC"],
+    ["upvotes", "ORDER BY upvotes DESC, order_s DESC, order_id DESC"],
+    ["comments", "ORDER BY comments DESC, order_s DESC, order_id DESC"],
+    ["title; DROP TABLE posts", "ORDER BY order_s DESC, order_id DESC"],
   ];
 
   for (const [sort, expectedOrder] of sortCases) {

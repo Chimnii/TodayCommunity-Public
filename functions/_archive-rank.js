@@ -21,7 +21,7 @@ function archiveCountKeys(archives) {
 function orderedEntries(json, countIndex, keys) {
   const rows = Object.entries(JSON.parse(json)).map(([key, values]) => {
     const [date, id] = values;
-    if (typeof date !== "string" || !Number.isSafeInteger(id)) throw new Error("Invalid rank boundary");
+    if (typeof date !== "string" || !Number.isSafeInteger(id)) throw new Error("Invalid sort boundary");
     return { key, boundary: [date, id], count: countFor(values[countIndex], keys) };
   });
   // SQLite uses BINARY order on canonical ASCII timestamps.
@@ -38,16 +38,31 @@ function locate(rows, rank) {
   throw new Error("Rank outside directory");
 }
 
+// Boundary strings stay unchanged on the wire. Bind the integer key only for the seek.
+export function orderSeconds(stamp) {
+  if (typeof stamp !== "string") throw new Error("Invalid sort boundary");
+  if (/^U[0-9]{12}$/u.test(stamp)) {
+    const value = Number(stamp.slice(1));
+    if (value >= 1797573600 && value <= 253402300799) return value;
+  }
+  stamp = stamp.replace(/\.000Z$/u, "Z");
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/u.test(stamp)) {
+    const ms = Date.parse(stamp);
+    if (Number.isFinite(ms) && new Date(ms).toISOString().replace(".000Z", "Z") === stamp) return ms / 1000;
+  }
+  throw new Error("Invalid sort boundary");
+}
+
 // A single exclusive anchor suffices. The index stops at LIMIT even when
 // the page crosses many cells. Separate seeks avoid scanning timestamp ties.
 function rankedWindow(db, archives, columns, upper, limit) {
-  const bindings = [...(upper ?? [null, null]), limit, ...archives];
+  const bindings = [upper ? orderSeconds(upper[0]) : null, upper?.[1] ?? null, limit, ...archives];
   const ctes = archives.map((_, index) => {
     const archive = `?${index + 4}`;
-    const ranges = upper ? ["created_at = ?1 AND id < ?2", "created_at < ?1"] : ["1"];
-    const queries = ranges.map(range => `SELECT ${columns} FROM posts INDEXED BY idx_posts_archive_created_at
+    const ranges = upper ? ["order_s = ?1 AND order_id < ?2", "order_s < ?1"] : ["1"];
+    const queries = ranges.map(range => `SELECT ${columns} FROM posts INDEXED BY idx_posts_order_created_at
       WHERE archive_key = ${archive} AND status = 'active' AND ${range}
-        AND EXISTS (SELECT 1 FROM archives WHERE archive_key = ${archive} AND is_public = 1)`);
+        AND archive_slot = (SELECT archive_slot FROM archives WHERE archive_key = ${archive} AND is_public = 1)`);
     return `archive_${index} AS (${queries.join(" UNION ALL ")})`;
   });
   const windows = [];
@@ -58,7 +73,7 @@ function rankedWindow(db, archives, columns, upper, limit) {
   }
   return db.prepare(`WITH ${ctes.join(", ")}
     ${windows.join(" UNION ALL ")}
-    ORDER BY created_at DESC, cursor_id DESC LIMIT ?3`).bind(...bindings);
+    ORDER BY order_s DESC, order_id DESC LIMIT ?3`).bind(...bindings);
 }
 
 export const rankStateSql = "SELECT mode, revision, groups_json FROM archive_rank_state WHERE id = 1";

@@ -83,6 +83,7 @@ test("real SQL traverses tied keys both ways without gaps or duplicates for ever
       let page = (await request(data, params)).body;
       const collected = [];
       for (let step = 0; step < 60; step += 1) {
+        assert.ok(page.posts.every(row => !["order_s", "order_id", "archive_slot"].some(key => Object.hasOwn(row, key))));
         collected.push(...page.posts.map((row) => row.external_post_id));
         if (!page.pagination.has_next) break;
         const prior = page;
@@ -100,6 +101,44 @@ test("real SQL traverses tied keys both ways without gaps or duplicates for ever
       assert.doesNotMatch(query.sql, /OFFSET/i);
     }
   } finally { data.sqlite.close(); }
+});
+
+test("more than five public archives share one limit and keep cursor ties", async t => {
+  const data = fixture(900);
+  t.after(() => data.sqlite.close());
+  const { sqlite } = data;
+  sqlite.exec(`
+    INSERT INTO archives(archive_key, display_name, display_order)
+      VALUES ('0', 'Zero', 50), ('01', 'One', 60), ('new-board', 'New', 70);
+    INSERT INTO archive_stats(archive_key) VALUES ('0'), ('01'), ('new-board');
+    UPDATE posts SET archive_key = CASE id % 5
+      WHEN 1 THEN '0' WHEN 2 THEN '01' WHEN 3 THEN 'new-board'
+      WHEN 4 THEN 'dcinside-zeus-pride' ELSE archive_key END;
+    UPDATE archive_stats SET active_post_count =
+      (SELECT COUNT(*) FROM posts WHERE archive_key = archive_stats.archive_key);
+  `);
+  for (const sort of ["created_at", "upvotes", "comments"]) {
+    const metric = sort === "created_at" ? "" : `${sort} DESC,`;
+    for (const query of ["", "post"]) {
+      const expected = sqlite.prepare(`SELECT id FROM posts p JOIN archives a USING(archive_key)
+        WHERE a.is_public = 1 AND p.status = 'active' AND p.title LIKE ?
+        ORDER BY ${metric}p.created_at DESC, p.id DESC LIMIT 60`).all(`%${query}%`);
+      const params = new URLSearchParams({ target: "all", sort, q: query, page_size: "30" });
+      const first = (await request(data, params)).body;
+      params.set("cursor", first.pagination.next_cursor);
+      const next = (await request(data, params)).body;
+      assert.deepEqual([...first.posts, ...next.posts].map(p => p.post_id), expected.map(p => p.id));
+      params.set("cursor", next.pagination.previous_cursor);
+      assert.deepEqual((await request(data, params)).body.posts, first.posts);
+    }
+  }
+  const merged = data.queries.filter(q => q.sql.includes("FROM posts INDEXED BY idx_posts_order_"));
+  assert.equal(merged.length, 18);
+  for (const {sql} of merged) {
+    assert.equal(sql.match(/SELECT \* FROM \(SELECT archive_key/g)?.length, 2);
+    assert.equal(sql.match(/LIMIT \d+/g)?.length, 1);
+    assert.doesNotMatch(sql, /OFFSET/i);
+  }
 });
 
 test("combined text search merges archive indexes into one shared window", async (t) => {
@@ -287,7 +326,7 @@ test("small numbered last page reverses from the tail with a bounded offset", as
     assert.equal(page.pagination.mode, "numbered");
     assert.deepEqual(page.posts.map((row) => Number(row.external_post_id)), [5, 4, 3, 2, 1]);
     const sql = data.queries.find((item) => item.sql.includes("id AS cursor_id"));
-    assert.match(sql.sql, /ORDER BY created_at ASC, id ASC/);
+    assert.match(sql.sql, /ORDER BY order_s ASC, order_id ASC/);
     assert.deepEqual(sql.values.slice(-2), [5, 0]);
   } finally { data.sqlite.close(); }
 });
@@ -712,7 +751,7 @@ test("AI first-publication SQL traverses tied dates both ways with the scoped in
       // The underlying posts lookup must seek the dedicated index.
       assert.doesNotMatch(query.sql, /AS MATERIALIZED/u);
       assert.match(plan, /SEARCH posts USING INDEX idx_posts_ai_first_published/, plan);
-      assert.doesNotMatch(plan, /USE TEMP B-TREE|USING INDEX idx_posts_archive_created_at/, plan);
+      assert.doesNotMatch(plan, /USE TEMP B-TREE|USING INDEX idx_posts_order_created_at/, plan);
       assert.ok(query.rows <= 512);
     }
   } finally { data.sqlite.close(); data.clock.close(); }

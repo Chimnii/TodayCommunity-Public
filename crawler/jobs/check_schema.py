@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from crawler.cli_output import configure_utf8_stdio
 from crawler.d1 import attach_d1_failure_usage, d1_failure_report
-from crawler.schema_reads import prime_schema_reads, retry_schema_read
+from crawler.schema_reads import archive_order_errors, prime_schema_reads, retry_schema_read
 
 import argparse
 import json
@@ -148,6 +148,11 @@ BLOCKED_RUN_INDEX = "idx_crawl_runs_blocked"
 LEGACY_RUN_INDEX = "idx_crawl_runs_source_status_id"
 
 REQUIRED_INDEXES: Dict[str, Dict[str, Tuple[str, ...]]] = {
+    "posts": {
+        "idx_posts_order_created_at": ("archive_slot", "order_s", "order_id"),
+        "idx_posts_order_upvotes": ("archive_slot", "upvotes", "order_s", "order_id"),
+        "idx_posts_order_comments": ("archive_slot", "comments", "order_s", "order_id"),
+    },
     "crawl_runs": {
         LEGACY_RUN_INDEX: ("source_key", "status", "id"),
         "idx_crawl_runs_source_id": ("source_key", "id"),
@@ -155,6 +160,11 @@ REQUIRED_INDEXES: Dict[str, Dict[str, Tuple[str, ...]]] = {
 }
 
 REQUIRED_INDEX_DIRECTIONS: Dict[str, Dict[str, Tuple[str, ...]]] = {
+    "posts": {
+        "idx_posts_order_created_at": ("ASC", "DESC", "DESC"),
+        "idx_posts_order_upvotes": ("ASC", "DESC", "DESC", "DESC"),
+        "idx_posts_order_comments": ("ASC", "DESC", "DESC", "DESC"),
+    },
     "crawl_runs": {
         LEGACY_RUN_INDEX: ("ASC", "ASC", "DESC"),
         BLOCKED_RUN_INDEX: ("ASC", "ASC", "DESC"),
@@ -162,41 +172,11 @@ REQUIRED_INDEX_DIRECTIONS: Dict[str, Dict[str, Tuple[str, ...]]] = {
     },
 }
 
-IndexVariant = Tuple[Tuple[str, ...], Tuple[str, ...], int]
-
-REQUIRED_INDEX_VARIANTS: Dict[
-    str,
-    Dict[str, Tuple[IndexVariant, ...]],
-] = {
-    "posts": {
-        "idx_posts_archive_created_at": (
-            (("archive_key", "created_at"), ("ASC", "DESC"), 0),
-            (
-                ("archive_key", "created_at", "id"),
-                ("ASC", "DESC", "DESC"),
-                1,
-            ),
-        ),
-        "idx_posts_archive_upvotes": (
-            (("archive_key", "upvotes"), ("ASC", "DESC"), 0),
-            (
-                ("archive_key", "upvotes", "created_at", "id"),
-                ("ASC", "DESC", "DESC", "DESC"),
-                1,
-            ),
-        ),
-        "idx_posts_archive_comments": (
-            (("archive_key", "comments"), ("ASC", "DESC"), 0),
-            (
-                ("archive_key", "comments", "created_at", "id"),
-                ("ASC", "DESC", "DESC", "DESC"),
-                1,
-            ),
-        ),
-    },
+PARTIAL_STATUS = {
+    BLOCKED_RUN_INDEX: "blocked",
+    **{key: "active" for key in REQUIRED_INDEXES["posts"]},
 }
 
-REQUIRED_PARTIAL_INDEX_PREDICATE = "status='active'"
 
 REQUIRED_COLUMN_PROPERTIES = {
     "sources": {
@@ -287,16 +267,17 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
     details = {}
     client = prime_schema_reads(
         client, present.intersection(REQUIRED_TABLES),
-        extended_indexes={name for requirements in (
-            REQUIRED_INDEXES, REQUIRED_INDEX_VARIANTS
-        ) for indexes in requirements.values() for name in indexes} | {BLOCKED_RUN_INDEX},
+        extended_indexes={name for indexes in REQUIRED_INDEXES.values() for name in indexes} | {BLOCKED_RUN_INDEX},
     )
     # sqlite_schema has no name index: individual lookups each scan the catalog.
     # Read current definitions once per inspection; retain all live PRAGMA checks.
-    index_definitions = {
+    definitions = {
         str(row["name"]): str(row.get("sql") or "")
-        for row in client.query("SELECT name, sql FROM sqlite_schema WHERE type = 'index'")
+        for row in client.query(
+            "SELECT name, sql FROM sqlite_schema WHERE type = 'index' OR name IN ('archives','posts')"
+        )
     }
+    errors.extend(archive_order_errors(definitions))
 
     for table_name in REQUIRED_TABLES:
         if table_name not in present:
@@ -316,19 +297,8 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
         # goes away. A malformed partial index must not hide behind the old one.
         if table_name == "crawl_runs" and any(row.get("name") == BLOCKED_RUN_INDEX for row in index_rows):
             fixed_index_columns[BLOCKED_RUN_INDEX] = fixed_index_columns.pop(LEGACY_RUN_INDEX)
-        index_variants = REQUIRED_INDEX_VARIANTS.get(table_name, {})
-        required_index_columns = {
-            **fixed_index_columns,
-            **{
-                index_name: variants[-1][0]
-                for index_name, variants in index_variants.items()
-            },
-        }
         required_indexes = _required_index_details(
-            client,
-            index_rows,
-            required_index_columns,
-            index_definitions,
+            client, index_rows, fixed_index_columns, definitions
         )
 
         details[table_name] = {
@@ -388,7 +358,7 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
 
         for index_name, expected_columns in fixed_index_columns.items():
             actual = required_indexes.get(index_name)
-            expected_partial = int(index_name == BLOCKED_RUN_INDEX)
+            expected_partial = int(index_name in PARTIAL_STATUS)
             if actual is None:
                 errors.append(
                     f"table {table_name!r} is missing required index "
@@ -425,71 +395,11 @@ def inspect_schema(client: D1Client, *, deep_data_audit: bool = False) -> dict:
                     f"{_format_key(actual_collations)}"
                 )
                 continue
-            expected_status = "blocked" if index_name == BLOCKED_RUN_INDEX else "active"
+            expected_status = PARTIAL_STATUS.get(index_name)
             if expected_partial and actual["predicate"] != f"status='{expected_status}'":
                 errors.append(
                     f"table {table_name!r} index {index_name!r} must use "
                     f"WHERE status = '{expected_status}'; found "
-                    f"{_format_index_predicate(actual['predicate'])}"
-                )
-
-        for index_name, accepted_variants in index_variants.items():
-            actual = required_indexes.get(index_name)
-            accepted = ", or ".join(
-                f"{'partial' if partial else 'non-partial'} index on "
-                f"{_format_key(columns)}"
-                for columns, _, partial in accepted_variants
-            )
-            if actual is None:
-                errors.append(
-                    f"table {table_name!r} is missing required index "
-                    f"{index_name!r}; accepted variants: {accepted}"
-                )
-                continue
-            actual_shape = (
-                tuple(actual["columns"]),
-                actual["partial"],
-            )
-            matched_variant = next(
-                (
-                    variant
-                    for variant in accepted_variants
-                    if (variant[0], variant[2]) == actual_shape
-                ),
-                None,
-            )
-            if matched_variant is None:
-                errors.append(
-                    f"table {table_name!r} index {index_name!r} must be a "
-                    f"{accepted}; found {_format_key(actual_shape[0])} "
-                    f"(partial={actual_shape[1]})"
-                )
-                continue
-            expected_directions = matched_variant[1]
-            actual_directions = tuple(actual["directions"])
-            if actual_directions != expected_directions:
-                errors.append(
-                    f"table {table_name!r} index {index_name!r} must order "
-                    f"{_format_index_order(actual_shape[0], expected_directions)}; "
-                    f"found {_format_index_order(actual_shape[0], actual_directions)}"
-                )
-                continue
-            actual_collations = tuple(actual["collations"])
-            expected_collations = ("BINARY",) * len(actual_shape[0])
-            if actual_collations != expected_collations:
-                errors.append(
-                    f"table {table_name!r} index {index_name!r} must use BINARY "
-                    "collation for every key column; found "
-                    f"{_format_key(actual_collations)}"
-                )
-                continue
-            if (
-                actual_shape[1]
-                and actual["predicate"] != REQUIRED_PARTIAL_INDEX_PREDICATE
-            ):
-                errors.append(
-                    f"table {table_name!r} index {index_name!r} must use "
-                    "WHERE status = 'active'; found "
                     f"{_format_index_predicate(actual['predicate'])}"
                 )
 

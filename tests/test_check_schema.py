@@ -170,9 +170,9 @@ class SchemaPreflightTests(unittest.TestCase):
         client.query = query
         self.assertTrue(validate_schema(client)["valid"])
         self.assertEqual(sum("FROM sqlite_schema" in sql for sql in queries), 1)
-        client.connection.execute("DROP INDEX idx_posts_archive_created_at")
+        client.connection.execute("DROP INDEX idx_posts_order_created_at")
         client.connection.execute(
-            "CREATE INDEX idx_posts_archive_created_at ON posts (archive_key,created_at DESC,id DESC) "
+            "CREATE INDEX idx_posts_order_created_at ON posts (archive_slot,order_s DESC,order_id DESC) "
             "WHERE status = 'deleted'"
         )
         queries.clear()
@@ -528,7 +528,7 @@ class SchemaPreflightTests(unittest.TestCase):
             },
         )
 
-    def test_staged_archive_indexes_accept_legacy_then_final_forms(self) -> None:
+    def test_earlier_index_migrations_preserve_compact_ordering(self) -> None:
         self.assertNotIn(
             "DROP INDEX IF EXISTS idx_posts_archive_created_at",
             ARCHIVE_STATS_MIGRATION,
@@ -585,42 +585,52 @@ class SchemaPreflightTests(unittest.TestCase):
         )
         self.assertEqual(
             final_report["tables"]["posts"]["required_indexes"]
-            ["idx_posts_archive_upvotes"],
-            ["archive_key", "upvotes", "created_at", "id"],
+            ["idx_posts_order_upvotes"],
+            ["archive_slot", "upvotes", "order_s", "order_id"],
         )
+        # Once the reader requires 056-058, even a correct 014 index cannot
+        # mask a missing replacement.
+        for sort in ("created_at", "comments", "upvotes"):
+            client.query(f"DROP INDEX idx_posts_order_{sort}")
+            with self.assertRaises(SchemaValidationError) as caught:
+                validate_schema(client)
+            self.assertTrue(any(f"missing required index 'idx_posts_order_{sort}'" in error
+                                for error in caught.exception.report["errors"]))
 
-    def test_archive_index_mixed_legacy_partial_shape_fails_preflight(self) -> None:
+    def test_generated_column_drift_fails_without_a_post_scan(self):
+        for old, new in [
+            ("WHEN 'game-news' THEN 2", "WHEN 'game-news' THEN 3"),
+            ("ELSE unixepoch(created_at) END", "ELSE unixepoch(created_at)+1 END"),
+            ("AS (id) VIRTUAL", "AS (-id) VIRTUAL"),
+        ]:
+            with self.subTest(definition=old):
+                self.assertIn(old, SCHEMA)
+                client = SqliteClient(SCHEMA.replace(old, new, 1))
+                with self.assertRaises(SchemaValidationError) as caught:
+                    validate_schema(client)
+                self.assertTrue(any("migration 056" in e for e in caught.exception.report["errors"]))
+
+    def test_archive_index_mixed_legacy_partial_shape_fails_preflight(self):
         client = SqliteClient()
-        client.connection.execute("DROP INDEX idx_posts_archive_created_at")
+        client.connection.execute("DROP INDEX idx_posts_order_created_at")
         client.connection.execute(
-            """
-            CREATE INDEX idx_posts_archive_created_at
-            ON posts (archive_key, created_at DESC)
-            WHERE status = 'active'
-            """
+            """CREATE INDEX idx_posts_order_created_at
+               ON posts (archive_key, created_at DESC) WHERE status='active'"""
         )
-
         with self.assertRaises(SchemaValidationError) as caught:
             validate_schema(client)
-
-        self.assertTrue(
-            any(
-                "index 'idx_posts_archive_created_at' must be a non-partial "
-                "index on (archive_key, created_at), or partial index on "
-                "(archive_key, created_at, id)" in error
-                for error in caught.exception.report["errors"]
-            )
-        )
+        self.assertTrue(any("partial index on (archive_slot, order_s, order_id)" in error
+                            for error in caught.exception.report["errors"]))
 
     def test_required_partial_indexes_reject_wrong_status_predicates(self) -> None:
         cases = (
             (
-                "idx_posts_archive_upvotes",
-                "archive_key, upvotes DESC, created_at DESC, id DESC",
+                "idx_posts_order_upvotes",
+                "archive_slot, upvotes DESC, order_s DESC, order_id DESC",
             ),
             (
-                "idx_posts_archive_created_at",
-                "archive_key, created_at DESC, id DESC",
+                "idx_posts_order_created_at",
+                "archive_slot, order_s DESC, order_id DESC",
             ),
         )
 
@@ -647,11 +657,11 @@ class SchemaPreflightTests(unittest.TestCase):
 
     def test_required_partial_predicate_normalizes_sql_whitespace_and_case(self) -> None:
         client = SqliteClient()
-        client.connection.execute("DROP INDEX idx_posts_archive_created_at")
+        client.connection.execute("DROP INDEX idx_posts_order_created_at")
         client.connection.execute(
             """
-            CREATE INDEX idx_posts_archive_created_at
-            ON posts (archive_key, created_at DESC, id DESC)
+            CREATE INDEX idx_posts_order_created_at
+            ON posts (archive_slot, order_s DESC, order_id DESC)
             WHERE STATUS    =    'active'
             """
         )
@@ -661,25 +671,25 @@ class SchemaPreflightTests(unittest.TestCase):
     def test_required_indexes_reject_mixed_sort_directions(self) -> None:
         cases = (
             (
-                "idx_posts_archive_created_at",
-                "archive_key DESC, created_at DESC",
-                "",
-                "(archive_key ASC, created_at DESC)",
-                "(archive_key DESC, created_at DESC)",
+                "idx_posts_order_created_at",
+                "archive_slot DESC, order_s DESC, order_id DESC",
+                "WHERE status = 'active'",
+                "(archive_slot ASC, order_s DESC, order_id DESC)",
+                "(archive_slot DESC, order_s DESC, order_id DESC)",
             ),
             (
-                "idx_posts_archive_upvotes",
-                "archive_key, upvotes DESC, created_at ASC, id DESC",
+                "idx_posts_order_upvotes",
+                "archive_slot, upvotes DESC, order_s ASC, order_id DESC",
                 "WHERE status = 'active'",
-                "(archive_key ASC, upvotes DESC, created_at DESC, id DESC)",
-                "(archive_key ASC, upvotes DESC, created_at ASC, id DESC)",
+                "(archive_slot ASC, upvotes DESC, order_s DESC, order_id DESC)",
+                "(archive_slot ASC, upvotes DESC, order_s ASC, order_id DESC)",
             ),
             (
-                "idx_posts_archive_comments",
-                "archive_key, comments DESC, created_at ASC, id DESC",
+                "idx_posts_order_comments",
+                "archive_slot, comments DESC, order_s ASC, order_id DESC",
                 "WHERE status = 'active'",
-                "(archive_key ASC, comments DESC, created_at DESC, id DESC)",
-                "(archive_key ASC, comments DESC, created_at ASC, id DESC)",
+                "(archive_slot ASC, comments DESC, order_s DESC, order_id DESC)",
+                "(archive_slot ASC, comments DESC, order_s ASC, order_id DESC)",
             ),
         )
 
@@ -707,12 +717,12 @@ class SchemaPreflightTests(unittest.TestCase):
     def test_required_indexes_reject_non_binary_key_collations(self) -> None:
         cases = (
             (
-                "idx_posts_archive_comments",
-                "archive_key, comments DESC, created_at COLLATE NOCASE DESC, id DESC",
+                "idx_posts_order_comments",
+                "archive_slot, comments DESC, order_s COLLATE NOCASE DESC, order_id DESC",
             ),
             (
-                "idx_posts_archive_created_at",
-                "archive_key, created_at COLLATE NOCASE DESC, id DESC",
+                "idx_posts_order_created_at",
+                "archive_slot, order_s COLLATE NOCASE DESC, order_id DESC",
             ),
         )
 
@@ -1400,17 +1410,17 @@ class SchemaPreflightTests(unittest.TestCase):
             ORDER BY archive_key""", ["game-news", "dcinside-agent-stack"])]
         self.assertGreaterEqual(len(keys), 2)
         self.assertNotIn("dcinside-zeus-pride", keys)
-        branch = """SELECT id,created_at FROM posts WHERE archive_key=? AND status='active'
-            AND EXISTS (SELECT 1 FROM archives WHERE archives.archive_key=posts.archive_key AND is_public=1)"""
+        branch = """SELECT id,order_s,order_id FROM posts WHERE archive_key=? AND status='active'
+            AND archive_slot=(SELECT archive_slot FROM archives WHERE archive_key=? AND is_public=1)"""
         for attempt in range(3):
             if attempt:
                 client.connection.executescript(retire)
             self.assertTrue(validate_schema(client)["valid"])
             statement = " UNION ALL ".join([branch] * len(keys))
-            plan = client.query(f"EXPLAIN QUERY PLAN {statement} ORDER BY created_at DESC,id DESC "
-                                f"LIMIT 30 /* {attempt} */", keys)
+            plan = client.query(f"EXPLAIN QUERY PLAN {statement} ORDER BY order_s DESC,order_id DESC "
+                                f"LIMIT 30 /* {attempt} */", [k for key in keys for k in (key, key)])
             details = "\n".join(row["detail"] for row in plan)
-            self.assertEqual(details.count("idx_posts_archive_created_at"), len(keys), details)
+            self.assertEqual(details.count("idx_posts_order_created_at"), len(keys), details)
             self.assertNotIn("TEMP B-TREE", details)
             self.assertNotIn("SCAN posts", details)
         self.assertNotIn("idx_posts_active_created", {r["name"] for r in client.query("PRAGMA index_list(posts)")})
@@ -1419,21 +1429,21 @@ class SchemaPreflightTests(unittest.TestCase):
         client = SqliteClient()
         cases = (
             (
-                "archive_key = ? AND status = 'active'",
-                "created_at DESC, id DESC",
-                "idx_posts_archive_created_at",
+                "archive_key = ? AND archive_slot = 0 AND status = 'active'",
+                "order_s DESC, order_id DESC",
+                "idx_posts_order_created_at",
                 ["dcinside-singularity"],
             ),
             (
-                "archive_key = ? AND status = 'active'",
-                "upvotes DESC, created_at DESC, id DESC",
-                "idx_posts_archive_upvotes",
+                "archive_key = ? AND archive_slot = 0 AND status = 'active'",
+                "upvotes DESC, order_s DESC, order_id DESC",
+                "idx_posts_order_upvotes",
                 ["dcinside-singularity"],
             ),
             (
-                "archive_key = ? AND status = 'active'",
-                "comments DESC, created_at DESC, id DESC",
-                "idx_posts_archive_comments",
+                "archive_key = ? AND archive_slot = 0 AND status = 'active'",
+                "comments DESC, order_s DESC, order_id DESC",
+                "idx_posts_order_comments",
                 ["dcinside-singularity"],
             ),
         )
@@ -1470,14 +1480,14 @@ class SchemaPreflightTests(unittest.TestCase):
                 with self.subTest(attempt=attempt, column=column):
                     for direction in ("ASC", "DESC"):
                         op = ">" if direction == "ASC" else "<"
-                        branch = (f"SELECT title,{column},created_at,id FROM posts "
-                                  "WHERE status='active' AND archive_key=? "
-                                  f"AND ({column},created_at,id){op}(9,'2026-11-01T00:00:00Z',7)")
-                        sql = f"{branch} UNION ALL {branch} ORDER BY {column} {direction},created_at {direction},id {direction} LIMIT 51"
+                        branch = (f"SELECT title,{column},order_s,order_id FROM posts "
+                                  "WHERE status='active' AND archive_slot=? "
+                                  f"AND ({column},order_s,order_id){op}(9,1797573600,7)")
+                        sql = f"{branch} UNION ALL {branch} ORDER BY {column} {direction},order_s {direction},order_id {direction} LIMIT 51"
                         plan = client.query(f"EXPLAIN QUERY PLAN {sql} /* {attempt} */",
-                                            ["dcinside-singularity", "dcinside-agent-stack"])
+                                            [0, 1])
                         details = "\n".join(row["detail"] for row in plan)
-                        self.assertEqual(details.count("idx_posts_archive_" + column), 2, details)
+                        self.assertEqual(details.count("idx_posts_order_" + column), 2, details)
                         self.assertNotIn("TEMP B-TREE", details)
                         self.assertNotIn("SCAN posts", details)
 
@@ -1506,8 +1516,8 @@ class SchemaPreflightTests(unittest.TestCase):
                 self.assertEqual([row["id"] for row in rows], ids)
             for clause, args, expected in [
                 ("source_key=? AND external_post_id=?", [key, "3"], "source_key=? AND external_post_id=?"),
-                ("status='active' AND archive_key=? ORDER BY created_at DESC,id DESC LIMIT 31",
-                 [key], "idx_posts_archive_created_at"),
+                ("status='active' AND archive_key=? AND archive_slot=0 ORDER BY order_s DESC,order_id DESC LIMIT 31",
+                 [key], "idx_posts_order_created_at"),
             ]:
                 plan = client.query(f"EXPLAIN QUERY PLAN SELECT id FROM posts WHERE {clause} /* {attempt} */", args)
                 detail = " ".join(row["detail"] for row in plan)
@@ -1517,12 +1527,12 @@ class SchemaPreflightTests(unittest.TestCase):
 
     def test_global_index_does_not_mask_a_missing_archive_clock(self) -> None:
         client = SqliteClient()
-        client.query("DROP INDEX idx_posts_archive_created_at")
+        client.query("DROP INDEX idx_posts_order_created_at")
         client.query("CREATE INDEX idx_posts_active_created ON posts(created_at DESC,id DESC) "
                      "WHERE status='active'")
         with self.assertRaises(SchemaValidationError) as caught:
             validate_schema(client)
-        self.assertTrue(any("missing required index 'idx_posts_archive_created_at'" in error
+        self.assertTrue(any("missing required index 'idx_posts_order_created_at'" in error
                             for error in caught.exception.report["errors"]))
 
     def test_missing_archive_canonical_unique_constraint_fails(self) -> None:

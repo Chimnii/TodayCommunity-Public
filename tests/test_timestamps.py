@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from crawler.timestamps import canonical_utc, canonicalize_utc_text
+from crawler.timestamps import canonical_utc, canonicalize_utc_text, utc_seconds
 
 
 class CanonicalTimestampTests(unittest.TestCase):
@@ -23,6 +23,20 @@ class CanonicalTimestampTests(unittest.TestCase):
             ),
             "2026-08-29T00:30:45Z",
         )
+
+    def test_order_seconds_truncate_in_utc_even_before_the_epoch(self) -> None:
+        kst = timezone(timedelta(hours=9))
+        for local, expected in (
+            (datetime(1970, 1, 1, 8, 59, 59, 999999, tzinfo=kst), -1),
+            (datetime(1970, 1, 1, 9, 0, 0, 999999, tzinfo=kst), 0),
+            (datetime(2026, 12, 18, 14, 59, 59, 999999, tzinfo=kst), 1797573599),
+            (datetime(2026, 12, 18, 15, tzinfo=kst), 1797573600),
+            (datetime.max.replace(tzinfo=timezone.utc), 253402300799),
+        ):
+            with self.subTest(local=local):
+                self.assertEqual(utc_seconds(local), expected)
+        with self.assertRaisesRegex(ValueError, "timezone-aware"):
+            utc_seconds(datetime(1970, 1, 1))
 
     def test_canonicalizes_supported_iso_8601_text_forms(self) -> None:
         cases = {

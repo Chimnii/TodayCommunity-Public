@@ -96,6 +96,37 @@ class ArchiveOrderMigrationTests(unittest.TestCase):
                 self.check_order(sort)
             self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
 
+    def test_retire_only_after_all_replacements_and_match_the_bootstrap_schema(self):
+        retire = "059_retire_archive_order"
+        for step in STEPS:
+            with self.assertRaises(sqlite3.OperationalError):
+                self.apply(retire)
+            self.apply(step)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.apply(retire, fail=True)
+        for sort in SORTS:
+            self.check_order(sort)
+        before = self.original_rows()
+        self.apply(retire)
+        self.assertEqual(self.original_rows(), before)
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+        bootstrap = sqlite3.connect(":memory:")
+        self.addCleanup(bootstrap.close)
+        bootstrap.executescript((MIGRATIONS.parent / "schema.sql").read_text(encoding="utf-8"))
+
+        def indexes(db):
+            return {name: " ".join(sql.split()) for name, sql in db.execute(
+                "SELECT name,sql FROM sqlite_schema WHERE name GLOB 'idx_posts_order_*' "
+                "OR name IN ('idx_posts_archive_created_at','idx_posts_archive_upvotes','idx_posts_archive_comments')"
+            )}
+
+        self.assertEqual(set(indexes(self.db)), {"idx_posts_order_" + sort for sort in SORTS})
+        self.assertEqual(indexes(self.db), indexes(bootstrap))
+        for table in ("archives", "posts"):
+            def generated(db):
+                return [(r[1], r[2], r[6]) for r in db.execute(f"PRAGMA table_xinfo({table})") if r[6]]
+            self.assertEqual(generated(self.db), generated(bootstrap))
+
     def test_failed_batch_is_recoverable_and_cannot_be_applied_out_of_order(self):
         for step in STEPS[1:]:
             with self.assertRaises(sqlite3.OperationalError):

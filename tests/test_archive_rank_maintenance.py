@@ -165,10 +165,10 @@ class RankMaintenanceWriterTests(unittest.TestCase):
                 detail = row["detail"]
                 self.assertNotIn("SCAN p ", detail)
                 if "SEARCH p " in detail:
-                    self.assertIn("idx_posts_archive_created_at (archive_key=? AND created_at", detail)
+                    self.assertIn("idx_posts_order_created_at (archive_slot=? AND order_s", detail)
                     seeks.append(detail)
         self.assertEqual(len(seeks), 7)
-        self.assertTrue(any("id>? AND id<?" in seek for seek in seeks))
+        self.assertTrue(any("order_id>? AND order_id<?" in seek for seek in seeks))
         self._seed_empty_directory()
         seed = """INSERT INTO posts(source_key,archive_key,external_post_id,title,post_url,created_at,
                                    created_at_raw,fetched_at,first_seen_at,last_seen_at,qualifies_by)

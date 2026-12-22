@@ -189,6 +189,33 @@ test("mixed post clocks preserve latest, vote and comment order in either cursor
   }
 });
 
+test("pre-switch cursors keep the raw clock and reject malformed seek boundaries", async t => {
+  const f = await setup(t, 90);
+  for (const key of ["2026-12-18T05:59:59Z", "U001797573600"]) {
+    f.sqlite.prepare("UPDATE posts SET created_at=?,upvotes=3,comments=4").run(key);
+    for (const sort of ["created_at", "upvotes", "comments"]) {
+      const query = `target=all&page_size=30&sort=${sort}&q=테스트`;
+      const first = await f.archive(query);
+      const wire = JSON.parse(Buffer.from(first.body.pagination.next_cursor, "base64url"));
+      assert.equal(wire.version, 1);
+      assert.equal(wire.key.at(-2), key);
+      const follow = value => {
+        const old = { ...wire, key: [...wire.key.slice(0, -2), value, wire.key.at(-1)] };
+        return f.archive(query + "&cursor=" + Buffer.from(JSON.stringify(old)).toString("base64url"));
+      };
+      const expected = Array.from({ length: 30 }, (_, i) => 60 - i);
+      const next = await follow(key);
+      assert.deepEqual(next.body.posts.map(post => post.post_id), expected);
+      if (key.endsWith("Z")) {
+        assert.deepEqual((await follow(key.replace("Z", ".000Z"))).body.posts, next.body.posts);
+      }
+      for (const bad of ["U001797573599", "U253402300800", "2026-02-30T00:00:00Z", "garbage"]) {
+        assert.equal((await follow(bad)).status, 400);
+      }
+    }
+  }
+});
+
 test("v2 title search keeps literal LIKE, original titles, Korean, emoji, scores and favorites", async t => {
   const f = await setup(t);
   f.sqlite.exec("UPDATE posts SET title='한글 🏆 aB%_z\\c',original_title='À BC 東京' WHERE id=2");

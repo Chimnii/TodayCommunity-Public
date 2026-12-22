@@ -27,6 +27,14 @@ def canonical_utc(value: datetime) -> str:
     )
 
 
+def utc_seconds(value: datetime) -> int:
+    """Whole UTC seconds, including dates before the Unix epoch."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("utc_seconds requires a timezone-aware datetime")
+    elapsed = value.astimezone(timezone.utc) - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return elapsed.days * 86400 + elapsed.seconds
+
+
 def canonicalize_utc_text(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("timestamp must be a non-empty ISO-8601 string")
