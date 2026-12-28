@@ -376,7 +376,7 @@ async function createLink(request, env) {
   }
   const requestUrl = new URL(request.url);
   const secretUrl = new URL("/owner/", requestUrl.hostname === "todaycommunity.pages.dev"
-    ? "https://todaycommunity.chiment.kr" : requestUrl);
+    ? "https://todaycommunity.chimnii.kr" : requestUrl);
   secretUrl.searchParams.set("next", "/all");
   secretUrl.hash = `token=${rawToken}`;
   return jsonResponse(

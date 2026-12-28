@@ -36,7 +36,7 @@ async function exchangeToken() {
 
   if (window.location.hostname === "todaycommunity.pages.dev" && TOKEN_PATTERN.test(token)) {
     // Exchange on the production host so the host-only session cookie follows the user to the archive.
-    const ownerUrl = new URL("https://todaycommunity.chiment.kr/owner/");
+    const ownerUrl = new URL("https://todaycommunity.chimnii.kr/owner/");
     ownerUrl.searchParams.set("next", destination);
     ownerUrl.hash = `token=${token}`;
     window.location.replace(ownerUrl.href);

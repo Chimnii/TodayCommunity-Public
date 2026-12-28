@@ -12,7 +12,7 @@ const routesSource = await readFile(new URL("../dashboard/archive-routes.js", im
 const template = await readFile(new URL("../dashboard/index.html", import.meta.url), "utf8");
 const about = await readFile(new URL("../dashboard/about.html", import.meta.url), "utf8");
 const privacy = await readFile(new URL("../dashboard/privacy.html", import.meta.url), "utf8");
-const origin = "https://todaycommunity.chiment.kr";
+const origin = "https://todaycommunity.chimnii.kr";
 const legacyOrigin = "https://todaycommunity.pages.dev";
 const archivePaths = [
   ["dcinside-singularity", "/"], ["dcinside-agent-stack", "/agent-stack"], ["fmkorea-munich", "/munich"],
@@ -266,7 +266,7 @@ test("favorites, retired or unknown targets and preview hosts cannot be indexed"
   const preview = await page("/game-news", {}, "https://preview.todaycommunity.pages.dev");
   assert.equal(preview.response.status, 200);
   assert.equal(preview.response.headers.get("x-robots-tag"), "noindex, follow");
-  assert.match(preview.html, /rel="canonical" href="https:\/\/todaycommunity\.chiment\.kr\/game-news"/);
+  assert.match(preview.html, /rel="canonical" href="https:\/\/todaycommunity\.chimnii\.kr\/game-news"/);
 });
 
 test("legacy target URLs return a single GET or HEAD 301 on production, preview and local hosts", async () => {
@@ -388,8 +388,8 @@ test("bootstrap expiry never exceeds the existing API cache lifetime and refresh
 });
 
 test("page policy is independent of user agent and never copies request secrets into canonical", () => {
-  const normal = publicPageState(new Request("https://todaycommunity.chiment.kr/game-news"));
-  const crawler = publicPageState(new Request("https://todaycommunity.chiment.kr/game-news", { headers: { "user-agent": "Googlebot" } }));
+  const normal = publicPageState(new Request("https://todaycommunity.chimnii.kr/game-news"));
+  const crawler = publicPageState(new Request("https://todaycommunity.chimnii.kr/game-news", { headers: { "user-agent": "Googlebot" } }));
   assert.deepEqual(normal, crawler);
   const filtered = publicPageState(new Request(`${origin}/game-news?q=secret`));
   assert.equal(filtered.canonical, normal.canonical);
@@ -419,7 +419,7 @@ test("conditional asset and HEAD requests keep the dynamic status and robots pol
   assert.equal(conditional.response.status, 200);
   assert.ok(bootstrap(conditional.html));
   for (const [path, status] of [["/game-news", 200], ["/?target=unknown", 404]]) {
-    const response = await runtime.dispatchFetch(`https://todaycommunity.chiment.kr${path}`, {method: "HEAD"});
+    const response = await runtime.dispatchFetch(`https://todaycommunity.chimnii.kr${path}`, {method: "HEAD"});
     assert.equal(response.status, status);
     assert.equal(await response.text(), "");
     assert.equal(response.headers.get("x-test-api-url"), "not-called");
@@ -442,7 +442,7 @@ test("API expiry is absolute, preserved on cache hits, and absent freshness is n
     async match(key) { return stored.get(key.url)?.clone(); },
     async put(key, value) { stored.set(key.url, value.clone()); },
   } };
-  const context = { request: new Request("https://todaycommunity.chiment.kr/api/archive?target=dcinside-singularity"),
+  const context = { request: new Request("https://todaycommunity.chimnii.kr/api/archive?target=dcinside-singularity"),
     env: { DB: { prepare, batch: items => Promise.all(items.map(item => item.all())) } } };
   try {
     const started = Date.now();

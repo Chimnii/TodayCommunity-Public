@@ -1,6 +1,6 @@
 import { ARCHIVE_PATHS, DEFAULT_TARGET, TRACKING_QUERY_KEYS, archiveTargetFromUrl, communityDateLabel } from "./archive-routes.js";
 
-const ORIGIN = "https://todaycommunity.chiment.kr";
+const ORIGIN = "https://todaycommunity.chimnii.kr";
 const ALL_TARGET = "all";
 const FAVORITES_TARGET = "favorites";
 const AI_PRACTICE_TARGET = "ai-practice";

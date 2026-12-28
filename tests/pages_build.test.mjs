@@ -23,7 +23,7 @@ async function fixture(t) {
     "_routes.json": '{"version":1,"include":["/","/api/*","/sitemap.xml"],"exclude":[]}',
     "_headers": '/admin/*\n  Cache-Control: private, no-store\n',
     "sitemap.xml": '<urlset/>',
-    "sitemap.txt": 'https://todaycommunity.chiment.kr/',
+    "sitemap.txt": 'https://todaycommunity.chimnii.kr/',
     "robots.txt": 'User-agent: *\nAllow: /\n',
   };
   await mkdir(join(root, "dashboard", "admin"), { recursive: true });

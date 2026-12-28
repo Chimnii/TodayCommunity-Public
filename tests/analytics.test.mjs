@@ -6,7 +6,7 @@ import vm from "node:vm";
 const source = await readFile(new URL("../dashboard/analytics.js", import.meta.url), "utf8");
 const guest = { authentication: "guest", actor: null, capabilities: { rate: false, manage_auth: false } };
 
-function browser({ saved = null, hash = "", origin = "https://todaycommunity.chiment.kr",
+function browser({ saved = null, hash = "", origin = "https://todaycommunity.chimnii.kr",
   webdriver = false, storageFails = false, standalone = false, track = true,
   sessionResponse = guest } = {}) {
   const scripts = [];

@@ -29,15 +29,15 @@ const [publicHtml, aboutHtml, privacyHtml, adsTxt, robots, sitemap, textSitemap,
 test("declares one canonical URL for each public page", () => {
   assert.match(
     publicHtml,
-    /<link rel="canonical" href="https:\/\/todaycommunity\.chiment\.kr\/" \/>/u,
+    /<link rel="canonical" href="https:\/\/todaycommunity\.chimnii\.kr\/" \/>/u,
   );
   assert.match(
     aboutHtml,
-    /<link rel="canonical" href="https:\/\/todaycommunity\.chiment\.kr\/about" \/>/u,
+    /<link rel="canonical" href="https:\/\/todaycommunity\.chimnii\.kr\/about" \/>/u,
   );
   assert.match(
     privacyHtml,
-    /<link rel="canonical" href="https:\/\/todaycommunity\.chiment\.kr\/privacy" \/>/u,
+    /<link rel="canonical" href="https:\/\/todaycommunity\.chimnii\.kr\/privacy" \/>/u,
   );
 });
 
@@ -52,7 +52,7 @@ test("describes the public root as the TodayCommunity website", () => {
   assert.equal(structuredData["@type"], "WebSite");
   assert.equal(structuredData.name, "오늘의 커뮤니티");
   assert.deepEqual(structuredData.alternateName, ["오늘의커뮤니티", "TodayCommunity"]);
-  assert.equal(structuredData.url, "https://todaycommunity.chiment.kr/");
+  assert.equal(structuredData.url, "https://todaycommunity.chimnii.kr/");
 });
 
 test("publishes AdSense ownership data without loading the ad runtime", () => {
@@ -67,9 +67,10 @@ test("publishes AdSense ownership data without loading the ad runtime", () => {
   );
 });
 
-test("preserves Search Console ownership tags for both URL prefixes", () => {
+test("preserves Search Console ownership tags across URL prefix migrations", () => {
   assert.match(publicHtml, /<meta name="google-site-verification" content="foj1_MUTde4Hu6R11MgGRzhysctQtoijoKgqm_Jv2JA" \/>/u);
   assert.match(publicHtml, /<meta name="google-site-verification" content="eVDXIJaizDEdVuAlZb2sprrFK4S63cDZnj_c7dwf6AU" \/>/u);
+  assert.match(publicHtml, /<meta name="google-site-verification" content="1LMCEozzilz73Txo9jrSCehsZPm-4gK5DDnJGUTATyk" \/>/u);
 });
 
 test("allows public crawling and advertises the sitemap", () => {
@@ -78,7 +79,7 @@ test("allows public crawling and advertises the sitemap", () => {
   assert.doesNotMatch(robots, /^Disallow: \/\r?$/mu);
   assert.match(
     robots,
-    /^Sitemap: https:\/\/todaycommunity\.chiment\.kr\/sitemap\.xml\r?$/mu,
+    /^Sitemap: https:\/\/todaycommunity\.chimnii\.kr\/sitemap\.xml\r?$/mu,
   );
 });
 
@@ -86,14 +87,14 @@ test("lists canonical public archives and information pages without private or f
   assert.doesNotMatch(aboutHtml, /dcinside-zeus-pride|제우스/);
   const locations = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/gu)].map((match) => match[1]);
   assert.deepEqual(locations, [
-    "https://todaycommunity.chiment.kr/",
-    "https://todaycommunity.chiment.kr/agent-stack",
-    "https://todaycommunity.chiment.kr/munich",
-    "https://todaycommunity.chiment.kr/game-news",
-    "https://todaycommunity.chiment.kr/ai-practice",
-    "https://todaycommunity.chiment.kr/all",
-    "https://todaycommunity.chiment.kr/about",
-    "https://todaycommunity.chiment.kr/privacy",
+    "https://todaycommunity.chimnii.kr/",
+    "https://todaycommunity.chimnii.kr/agent-stack",
+    "https://todaycommunity.chimnii.kr/munich",
+    "https://todaycommunity.chimnii.kr/game-news",
+    "https://todaycommunity.chimnii.kr/ai-practice",
+    "https://todaycommunity.chimnii.kr/all",
+    "https://todaycommunity.chimnii.kr/about",
+    "https://todaycommunity.chimnii.kr/privacy",
   ]);
   for (const path of Object.values(ARCHIVE_PATHS).filter(path => path !== "/favorites")) {
     assert.ok(aboutHtml.includes(`href="${path}"`));
@@ -148,7 +149,7 @@ test("sitemap diagnostics preserve asset body, cache headers, and conditional re
   const routes = JSON.parse(await readFile(new URL("../dashboard/_routes.json", import.meta.url), "utf8"));
   assert.ok(routes.include.includes("/sitemap.xml"));
   for (const [method, status, body] of [["GET", 200, sitemap], ["HEAD", 200, null], ["GET", 304, null]]) {
-    const request = new Request("https://todaycommunity.chiment.kr/sitemap.xml", {
+    const request = new Request("https://todaycommunity.chimnii.kr/sitemap.xml", {
       method,
       headers: status === 304 ? { "If-None-Match": '"sitemap-version"' } : {},
     });

@@ -289,7 +289,7 @@ test("logs in the single admin and enforces the same-origin write contract", asy
 
 test("new links use the custom domain when issued on the old production host", async () => {
   const oldOrigin = "https://todaycommunity.pages.dev";
-  const production = "https://todaycommunity.chiment.kr";
+  const production = "https://todaycommunity.chimnii.kr";
   for (const origin of [oldOrigin, production, "https://preview.todaycommunity.pages.dev", "http://localhost:8788"]) {
     const db = new MockDatabase();
     const login = await request("admin/login", { method: "POST", body: { password: ADMIN_PASSWORD }, db, origin });
@@ -309,7 +309,7 @@ test("new links use the custom domain when issued on the old production host", a
 test("a pre-existing link exchanged on the custom domain can use the shared favorites API", async t => {
   const data = await favoritesFixture(1);
   t.after(() => data.sqlite.close());
-  const origin = "https://todaycommunity.chiment.kr";
+  const origin = "https://todaycommunity.chimnii.kr";
   const token = auth.generateSecretLinkToken();
   data.sqlite.prepare("UPDATE auth_secret_links SET token_hash = ? WHERE id = 1")
     .run(await auth.hashSecretLinkToken(token));

@@ -119,7 +119,7 @@ async function openSecretLink(href) {
 test("an old secret link navigates with the token in the fragment before exchanging on the new host", async () => {
   const token = "A".repeat(43);
   const source = `https://todaycommunity.pages.dev/owner/?next=/?target=all#token=${token}`;
-  const destination = `https://todaycommunity.chiment.kr/owner/?next=%2Fall#token=${token}`;
+  const destination = `https://todaycommunity.chimnii.kr/owner/?next=%2Fall#token=${token}`;
   assert.deepEqual((await openSecretLink(source)).events, [{ action: "navigate", destination }]);
   assert.deepEqual((await openSecretLink(destination)).events, [
     { action: "clear", path: "/owner/" },

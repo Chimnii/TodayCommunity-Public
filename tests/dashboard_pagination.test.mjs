@@ -314,7 +314,7 @@ test("filters, later pages and authenticated all exclusions cannot reuse the pub
   assert.match(h.urls[0], /exclude_archive=game-news/);
 });
 
-function metadataHarness(href = "https://todaycommunity.chiment.kr/") {
+function metadataHarness(href = "https://todaycommunity.chimnii.kr/") {
   const nodes = new Map();
   const document = { body: { dataset: {} }, querySelector(selector) {
     if (!nodes.has(selector)) nodes.set(selector, { setAttribute(key, value) { this[key] = value; } });
@@ -337,7 +337,7 @@ test("public tab navigation and back navigation keep canonical, title and sharin
   const h = metadataHarness();
   h.hydrateStateFromUrl();
   assert.equal(h.document.title, "특갤 인기글 모음 | 오늘의 커뮤니티");
-  assert.equal(h.canonical(), "https://todaycommunity.chiment.kr/");
+  assert.equal(h.canonical(), "https://todaycommunity.chimnii.kr/");
   for (const [target, path] of [
     ["dcinside-singularity", "/"], ["dcinside-agent-stack", "/agent-stack"],
     ["fmkorea-munich", "/munich"], ["game-news", "/game-news"],
@@ -349,7 +349,7 @@ test("public tab navigation and back navigation keep canonical, title and sharin
     assert.equal(h.document.title, `${h.headings[target]} | 오늘의 커뮤니티`);
     const serverPage = publicPageState(new Request(h.window.location.href));
     assert.equal(h.buildArchiveHref(target), path);
-    assert.equal(h.window.location.href, `https://todaycommunity.chiment.kr${path}`);
+    assert.equal(h.window.location.href, `https://todaycommunity.chimnii.kr${path}`);
     assert.equal(h.canonical(), h.window.location.href);
     assert.equal(h.document.title, serverPage.title);
     assert.equal(h.headings[target], serverPage.heading);
@@ -359,7 +359,7 @@ test("public tab navigation and back navigation keep canonical, title and sharin
     assert.equal(h.content('meta[name="twitter:description"]'), h.content('meta[name="description"]'));
     assert.equal(h.content('meta[name="robots"]'), "index,follow");
   }
-  h.window.location.href = "https://todaycommunity.chiment.kr/agent-stack";
+  h.window.location.href = "https://todaycommunity.chimnii.kr/agent-stack";
   h.hydrateStateFromUrl();
   assert.equal(h.document.title, "AI 활용갤(에활갤) 인기글 모음 | 오늘의 커뮤니티");
   assert.equal(h.canonical(), h.window.location.href);
@@ -367,17 +367,17 @@ test("public tab navigation and back navigation keep canonical, title and sharin
 
 test("private, search, cursor and malformed query views remain noindex until navigation clears the variant", () => {
   for (const query of ["q=AI", "page=2", "cursor=next", "page_size=50", "target=all&sort=comments", "target=all&target=all", "unknown=1"]) {
-    const h = metadataHarness(`https://todaycommunity.chiment.kr/?${query}`);
+    const h = metadataHarness(`https://todaycommunity.chimnii.kr/?${query}`);
     h.hydrateStateFromUrl();
     assert.equal(h.content('meta[name="robots"]'), "noindex,follow", query);
   }
   for (const [url, canonicalPath] of [["/favorites", "/favorites"], ["/?target=missing-archive", "/"], ["/?target=", "/"]]) {
-    const h = metadataHarness(`https://todaycommunity.chiment.kr${url}`);
+    const h = metadataHarness(`https://todaycommunity.chimnii.kr${url}`);
     h.hydrateStateFromUrl();
     assert.equal(h.content('meta[name="robots"]'), "noindex,nofollow");
-    assert.equal(h.canonical(), `https://todaycommunity.chiment.kr${canonicalPath}`);
+    assert.equal(h.canonical(), `https://todaycommunity.chimnii.kr${canonicalPath}`);
   }
-  const h = metadataHarness("https://todaycommunity.chiment.kr/game-news?q=AI");
+  const h = metadataHarness("https://todaycommunity.chimnii.kr/game-news?q=AI");
   h.hydrateStateFromUrl();
   h.state.search = "";
   h.syncStateToUrl();
@@ -393,12 +393,12 @@ test("private, search, cursor and malformed query views remain noindex until nav
 
 test("referral and preview metadata retain the same indexing policy as the server", () => {
   for (const href of [
-    "https://todaycommunity.chiment.kr/?utm_source=chatgpt.com",
-    "https://todaycommunity.chiment.kr/game-news?utm_source=bing&msclkid=abc",
-    "https://todaycommunity.chiment.kr/?utm_source=chatgpt.com&q=AI",
+    "https://todaycommunity.chimnii.kr/?utm_source=chatgpt.com",
+    "https://todaycommunity.chimnii.kr/game-news?utm_source=bing&msclkid=abc",
+    "https://todaycommunity.chimnii.kr/?utm_source=chatgpt.com&q=AI",
     "https://preview.todaycommunity.pages.dev/game-news",
     "http://localhost:8788/ai-practice",
-    "https://todaycommunity.chiment.kr/?target=game-news",
+    "https://todaycommunity.chimnii.kr/?target=game-news",
   ]) {
     const h = metadataHarness(href);
     h.hydrateStateFromUrl();
@@ -411,29 +411,29 @@ test("referral and preview metadata retain the same indexing policy as the serve
 
 test("legacy navigation keeps filters, paging, tracking and fragments while writing a clean path", () => {
   const query = "q=AI&subject=tools&min_upvotes=5&min_comments=3&sort=upvotes&page_size=50&page=2&cursor=older&topic=7&archives=game-news&utm_source=bing";
-  const h = metadataHarness(`https://todaycommunity.chiment.kr/?target=dcinside-agent-stack&${query}#archive-board`);
+  const h = metadataHarness(`https://todaycommunity.chimnii.kr/?target=dcinside-agent-stack&${query}#archive-board`);
   h.hydrateStateFromUrl();
   assert.equal(h.state.target, "dcinside-agent-stack");
   h.syncStateToUrl();
-  assert.equal(h.window.location.href, `https://todaycommunity.chiment.kr/agent-stack?${query}#archive-board`);
+  assert.equal(h.window.location.href, `https://todaycommunity.chimnii.kr/agent-stack?${query}#archive-board`);
 
-  h.window.location.href = "https://todaycommunity.chiment.kr/favorites?target=all&target=unknown&cursor=next%3A2%3A2";
+  h.window.location.href = "https://todaycommunity.chimnii.kr/favorites?target=all&target=unknown&cursor=next%3A2%3A2";
   h.hydrateStateFromUrl();
   assert.equal(h.state.target, "favorites");
   assert.equal(h.buildArchiveHref(h.state.target), "/favorites");
   h.syncStateToUrl();
-  assert.equal(h.window.location.href, "https://todaycommunity.chiment.kr/favorites?cursor=next%3A2%3A2");
+  assert.equal(h.window.location.href, "https://todaycommunity.chimnii.kr/favorites?cursor=next%3A2%3A2");
 });
 
 test("retired views open the normal first page without reusing incompatible continuations", () => {
   for (const variant of ["sort=added", "from=2026-12-12", "to=2026-12-13", "material=reference"]) {
-    const h = metadataHarness(`https://todaycommunity.chiment.kr/all?${variant}&q=AI&page=4&cursor=old`);
+    const h = metadataHarness(`https://todaycommunity.chimnii.kr/all?${variant}&q=AI&page=4&cursor=old`);
     h.hydrateStateFromUrl();
     assert.equal(h.state.page, 1);
     assert.equal(h.state.cursor, "");
     assert.equal(h.state.sortBy, "created_at");
     h.syncStateToUrl();
-    assert.equal(h.window.location.href, "https://todaycommunity.chiment.kr/all?q=AI");
+    assert.equal(h.window.location.href, "https://todaycommunity.chimnii.kr/all?q=AI");
   }
 });
 

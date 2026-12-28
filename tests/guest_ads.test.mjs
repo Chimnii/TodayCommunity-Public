@@ -6,7 +6,7 @@ import vm from "node:vm";
 import { dashboardAppSource as source } from "./dashboard_app_source.mjs";
 const guest = { authentication: "guest", actor: null, capabilities: { rate: false, manage_auth: false } };
 
-function harness(fetchImpl, { origin = "https://todaycommunity.chiment.kr", width = 390, enabled = false } = {}) {
+function harness(fetchImpl, { origin = "https://todaycommunity.chimnii.kr", width = 390, enabled = false } = {}) {
   const scripts = [];
   const calls = [];
   const slot = { hidden: true, dataset: {} };

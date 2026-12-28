@@ -1,6 +1,6 @@
 import { ARCHIVE_PATHS, TRACKING_QUERY_KEYS, archiveTargetFromUrl, communityDateLabel } from "../dashboard/archive-routes.js";
 
-const ORIGIN = "https://todaycommunity.chiment.kr";
+const ORIGIN = "https://todaycommunity.chimnii.kr";
 const LEGACY_HOST = "todaycommunity.pages.dev";
 const INFORMATION_PATHS = new Set(["/about", "/privacy"]);
 const PUBLIC_ARCHIVES = Object.freeze({

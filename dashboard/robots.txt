@@ -9,4 +9,4 @@ Allow: /
 User-agent: *
 Allow: /
 
-Sitemap: https://todaycommunity.chiment.kr/sitemap.xml
+Sitemap: https://todaycommunity.chimnii.kr/sitemap.xml
