@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from http.cookiejar import CookieJar
 from typing import Callable, Dict, List, Optional
-from urllib import error, request
+from urllib import error
 
 from crawler.config import get_env, get_required_env, is_truthy
 from crawler.d1 import D1Client, d1_usage_snapshot, d1_usage_summary
@@ -15,7 +14,6 @@ from crawler.jobs.scan_new_posts import (
     CrawlSourceError,
     CrawlTimeoutError,
     CrawlTransientError,
-    fetch_html,
     record_run,
     upsert_posts,
     upsert_source,
@@ -74,47 +72,6 @@ class FmkoreaPage:
         return max(parse_datetime(post.created_at) for post in self.posts)
 
 
-def fetch_fmkorea_html(
-    url: str,
-    timeout_seconds: float = 30.0,
-    *,
-    open_url: Optional[Callable[..., object]] = None,
-) -> str:
-    """Use the shared transport while treating FMKorea's HTTP 430 as a block."""
-
-    try:
-        return fetch_html(url, timeout_seconds, open_url=open_url)
-    except error.HTTPError as exc:
-        if exc.code == 430:
-            raise CrawlBlockedError(
-                f"Blocked by FMKorea with HTTP 430 while requesting {url}."
-            ) from exc
-        raise
-    except CrawlSourceError as exc:
-        if "HTTP 430" in str(exc):
-            raise CrawlBlockedError(
-                f"Blocked by FMKorea with HTTP 430 while requesting {url}."
-            ) from exc
-        raise
-
-
-class FmkoreaHttpSession:
-    """Keep server-issued cookies only for the lifetime of one crawl cycle."""
-
-    def __init__(self) -> None:
-        self._cookie_jar = CookieJar()
-        self._opener = request.build_opener(
-            request.HTTPCookieProcessor(self._cookie_jar)
-        )
-
-    def __call__(self, url: str, timeout_seconds: float) -> str:
-        return fetch_fmkorea_html(
-            url,
-            timeout_seconds,
-            open_url=self._opener.open,
-        )
-
-
 class FmkoreaCycle:
     """Run one bounded FMKorea Hot or Backfill lane.
 
@@ -130,7 +87,7 @@ class FmkoreaCycle:
         target: TargetBoard,
         mode: str,
         client: Optional[D1Client] = None,
-        fetcher: Optional[Callable[[str, float], str]] = None,
+        fetcher: Callable[[str, float], str],
         now: Optional[datetime] = None,
         runtime: Optional[CycleRuntime] = None,
         transient_fetch_attempts: int = DEFAULT_TRANSIENT_FETCH_ATTEMPTS,
@@ -151,7 +108,7 @@ class FmkoreaCycle:
         self.mode = mode
         self.client = client
         self._d1_usage_start = d1_usage_snapshot(client) if client else None
-        self.fetcher = fetcher or FmkoreaHttpSession()
+        self.fetcher = fetcher
         self.cycle_started_at = ensure_aware(now or datetime.now(timezone.utc)).replace(
             microsecond=0
         )
@@ -574,6 +531,13 @@ def run_fmkorea_target(
 ) -> Dict[str, object]:
     """Stable entry point used by the all-target workflow orchestrator."""
 
+    if fetcher is None:
+        from crawler.fmkorea_browser import FmkoreaBrowserConfig, FmkoreaChromeSession
+
+        config = FmkoreaBrowserConfig.from_env()
+        interval = max(config.min_navigation_interval_seconds, target.request_interval_seconds)
+        with FmkoreaChromeSession(replace(config, min_navigation_interval_seconds=interval)) as session:
+            return FmkoreaCycle(target=target, mode=mode, client=client, fetcher=session, now=now).run()
     return FmkoreaCycle(
         target=target,
         mode=mode,

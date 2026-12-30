@@ -4,7 +4,7 @@
   "compatibility_date": "2026-07-19",
   "vars": {
     "GITHUB_OWNER": "Chimnii",
-    "GITHUB_REPOSITORY": "TodayCommunity-Public",
+    "GITHUB_REPOSITORY": "TodayCommunity",
     "GITHUB_REF": "main",
     "FM_DISPATCH_ENABLED": "1",
     "FM_GITHUB_REPOSITORY": "TodayCommunity",

@@ -5,19 +5,16 @@ import sqlite3
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from email.message import Message
-from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
-from urllib import error, request
+from urllib import error
 from urllib.parse import parse_qs, urlparse
-from urllib.response import addinfourl
 
+from crawler.fmkorea_browser import FmkoreaBrowserConfig
 from crawler.jobs.run_fmkorea_cycle import (
     CYCLE_MODE_BACKFILL,
     CYCLE_MODE_HOT,
     FmkoreaCycle,
-    FmkoreaHttpSession,
     run_fmkorea_target,
 )
 from crawler.jobs.scan_new_posts import CrawlTransientError, upsert_source
@@ -190,60 +187,19 @@ def seed_hint(client: SqliteClient, target: TargetBoard, page: int) -> None:
 
 
 class FmkoreaHotCycleTests(unittest.TestCase):
-    def test_default_transport_keeps_server_cookie_within_one_cycle(self) -> None:
-        observed_cookies = []
-        processors = []
-
-        class ResponseHandler(request.BaseHandler):
-            def default_open(self, http_request):
-                observed_cookies.append(http_request.get_header("Cookie"))
-                headers = Message()
-                headers.add_header(
-                    "Set-Cookie",
-                    "fm_session=synthetic; Path=/; HttpOnly",
-                )
-                response = addinfourl(
-                    BytesIO(b"<html>ok</html>"),
-                    headers,
-                    http_request.full_url,
-                    200,
-                )
-                response.msg = "OK"
-                return response
-
-        real_build_opener = request.build_opener
-
-        def build_opener(*handlers):
-            processors.append(handlers[0])
-            return real_build_opener(*handlers, ResponseHandler())
-
-        with patch(
-            "crawler.jobs.run_fmkorea_cycle.request.build_opener",
-            side_effect=build_opener,
-        ):
-            first_session = FmkoreaHttpSession()
-            self.assertEqual(
-                first_session("https://www.fmkorea.com/1", 5),
-                "<html>ok</html>",
-            )
-            self.assertEqual(
-                first_session("https://www.fmkorea.com/2", 7),
-                "<html>ok</html>",
-            )
-            second_session = FmkoreaHttpSession()
-            self.assertEqual(
-                second_session("https://www.fmkorea.com/3", 9),
-                "<html>ok</html>",
-            )
-
-        self.assertEqual(
-            [type(processor).__name__ for processor in processors],
-            ["HTTPCookieProcessor", "HTTPCookieProcessor"],
-        )
-        self.assertIsNot(processors[0].cookiejar, processors[1].cookiejar)
-        self.assertIsNone(observed_cookies[0])
-        self.assertIn("fm_session=synthetic", observed_cookies[1])
-        self.assertIsNone(observed_cookies[2])
+    def test_standalone_target_owns_a_chrome_session(self) -> None:
+        target = target_with_limits("fmkorea-best-munich-search", hot_pages=1)
+        config = FmkoreaBrowserConfig(Path("profile"), Path("chrome"))
+        with patch.object(FmkoreaBrowserConfig, "from_env", return_value=config), \
+                patch("crawler.fmkorea_browser.FmkoreaChromeSession") as factory:
+            session = factory.return_value.__enter__.return_value
+            session.return_value = search_page(target, 1, 1, search_row(99))
+            result = run_fmkorea_target(target, CYCLE_MODE_HOT, now=NOW)
+        factory.assert_called_once_with(config)
+        session.assert_called_once()
+        self.assertEqual(session.call_args.args[0], target.page_url(1))
+        self.assertEqual(result["phase"]["scanned_posts"], 1)
+        factory.return_value.__exit__.assert_called_once()
 
     def test_transient_retry_still_waits_the_full_source_interval(self) -> None:
         target = replace(

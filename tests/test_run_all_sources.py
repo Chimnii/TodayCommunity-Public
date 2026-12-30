@@ -1,19 +1,26 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from urllib.error import HTTPError
 
+from crawler.collection_health import result_health
 from crawler.d1 import D1Client
 from crawler.jobs.run_all_sources import (
     CYCLE_MODE_BACKFILL,
     CYCLE_MODE_HOT,
     dc_cycle_config,
     iter_github_scheduled_targets,
+    main,
     run_all_targets,
 )
 from crawler.targets import get_target, iter_targets
+from tests.test_run_cycle import SqliteClient, page_html, row
 
 
 class FakeResponse:
@@ -31,6 +38,113 @@ class FakeResponse:
 
 
 class RunAllSourcesTests(unittest.TestCase):
+    def test_connection_reset_on_close_cannot_undo_a_confirmed_dc_block(self):
+        class Disconnect(io.BytesIO):
+            status = 200
+            headers = {"CF-Mitigated": "challenge"}
+
+            def close(self):
+                super().close()
+                raise ConnectionResetError("connection lost during cleanup")
+
+        url = get_target("dcinside-singularity").list_url_template.format(page=1)
+        for status in (403, 200):
+            with self.subTest(status=status):
+                stream = Disconnect()
+
+                def open_url(*args, **kwargs):
+                    if status == 403:
+                        raise HTTPError(url, status, "blocked", stream.headers, stream)
+                    return stream
+
+                with patch.dict(os.environ, {}, clear=True), \
+                     patch("crawler.jobs.scan_new_posts.request.urlopen", side_effect=open_url) as transport:
+                    result = run_all_targets(mode="hot")
+                self.assertTrue(stream.closed)
+                transport.assert_called_once()
+                first, second = result["results"]
+                self.assertEqual(first["status"], "blocked")
+                self.assertEqual(first["block_response"]["cf_mitigated"], "challenge")
+                self.assertEqual(second["source_requests"], 0)
+
+    def test_dc_cli_reports_only_the_observed_challenge_and_does_not_retry(self):
+        url = "https://gall.dcinside.com/mgallery/board/lists/?id=thesingularity&page=1"
+        for mode, status in (("hot", 403), ("backfill", 503)):
+            with self.subTest(mode=mode):
+                headers = {"cF-mITIGATED": "challenge", "CF-Ray": "0123456789abcdef-ICN",
+                           "Set-Cookie": "private-cookie", "Location": "/private-location"}
+                error = HTTPError(url, status, "private-reason", headers, io.BytesIO(b"private-body"))
+                output = io.StringIO()
+                with patch.dict(os.environ, {}, clear=True), \
+                     patch("sys.argv", ["run_all_sources", "--mode", mode]), \
+                     patch("crawler.jobs.scan_new_posts.request.urlopen", side_effect=error) as transport, \
+                     redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+                    main()
+                self.assertEqual(stopped.exception.code, 1)
+                transport.assert_called_once()
+                self.assertEqual(transport.call_args.args[0].full_url, url)
+                self.assertNotIn("private-", output.getvalue())
+                first, second = json.loads(output.getvalue())["results"]
+                self.assertFalse(first["persisted"])
+                self.assertEqual(first["source_requests"], 1)
+                self.assertEqual(first["block_response"], {
+                    "http_status": status, "same_origin": True,
+                    "cf_mitigated": "challenge", "cf_ray": "0123456789abcdef-ICN",
+                })
+                self.assertEqual(second["stop_reason"], "origin_blocked")
+                self.assertEqual(second["source_requests"], 0)
+                self.assertNotIn("block_response", second)
+
+    def test_dc_block_is_not_replayed_as_a_response_during_shared_cooldown(self):
+        db = SqliteClient()
+        self.addCleanup(db.connection.close)
+        url = get_target("dcinside-singularity").list_url_template.format(page=1)
+        ray = "0123456789abcdef-ICN"
+        error = HTTPError(url, 403, "blocked", {"CF-Ray": ray}, None)
+        with patch.dict(os.environ, {}, clear=True), \
+             patch("crawler.jobs.scan_new_posts.request.urlopen", side_effect=error) as transport:
+            blocked = run_all_targets(mode="hot", client=db)
+            deferred = run_all_targets(mode="backfill", client=db)
+        transport.assert_called_once()
+        self.assertEqual(blocked["results"][0]["block_response"], {
+            "http_status": 403, "same_origin": True, "cf_ray": ray,
+        })
+        self.assertEqual(deferred["status"], "completed")
+        self.assertEqual(result_health(deferred, "dc")["pipeline"], "deferred")
+        self.assertEqual([r["source_requests"] for r in deferred["results"]], [0, 0])
+        self.assertNotIn("block_response", json.dumps(deferred))
+        states = db.query("SELECT last_blocked_at, blocked_until FROM source_state WHERE blocked_until IS NOT NULL")
+        self.assertEqual(len(states), 2)
+        for state in states:
+            self.assertEqual(datetime.fromisoformat(state["blocked_until"]) -
+                             datetime.fromisoformat(state["last_blocked_at"]), timedelta(hours=6))
+        self.assertNotIn(ray, "\n".join(db.connection.iterdump()))
+        self.assertEqual(db.query("SELECT * FROM posts"), [])
+        self.assertEqual(db.query("SELECT * FROM dc_curation_queue"), [])
+
+    def test_dc_valid_listings_stage_new_candidates_without_claiming_publication(self):
+        db = SqliteClient()
+        self.addCleanup(db.connection.close)
+        kst = datetime.now(timezone(timedelta(hours=9)))
+        html = page_html(row(12, (kst - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S"), upvotes=5),
+                         row(11, (kst - timedelta(hours=4)).strftime("%Y-%m-%d %H:%M:%S")))
+        responses = [io.BytesIO(html.replace("thesingularity", board).encode())
+                     for board in ("thesingularity", "ai_utilize")]
+        with patch.dict(os.environ, {}, clear=True), \
+             patch("crawler.jobs.scan_new_posts.request.urlopen", side_effect=responses) as transport:
+            sweep = run_all_targets(mode="hot", client=db)
+        self.assertEqual(transport.call_count, 2)
+        self.assertEqual(sweep["status"], "completed", sweep)
+        for result in sweep["results"]:
+            self.assertNotIn("block_response", result)
+            self.assertEqual(result["source_requests"], 1)
+            phase = result["phases"][0]
+            self.assertEqual((phase["scanned_posts"], phase["matched_posts"], phase["hot_persisted_posts"]),
+                             (2, 1, 0))
+        self.assertEqual(db.query("SELECT source_key FROM dc_curation_queue WHERE stage='body' ORDER BY source_key"),
+                         [{"source_key": "dcinside-ai-utilize"}, {"source_key": "dcinside-singularity"}])
+        self.assertEqual(db.query("SELECT * FROM posts"), [])
+
     def test_sweep_result_exposes_the_callers_aggregate_d1_usage(self) -> None:
         client = D1Client("account", "database", "token")
         payload = {

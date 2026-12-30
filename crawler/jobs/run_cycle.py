@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Sequence
 from urllib.parse import parse_qs, urlparse
 
+from crawler import chrome_documents
 from crawler.config import get_env, get_required_env, is_truthy
 from crawler.coverage import (
     CoverageAbsence,
@@ -286,6 +287,7 @@ class CrawlCycle:
         self.pending_absence: Optional[CoverageAbsence] = None
         self.absence_recheck_page: Optional[int] = None
         self.source_state = SourceState(source_key=target.key)
+        self.block_response: Optional[dict] = None
         self.summaries: List[PhaseSummary] = []
         self.persistence_warnings: List[str] = []
         self._historical_phase_active = False
@@ -315,6 +317,7 @@ class CrawlCycle:
                 self.coverage_absences = self.absence_repository.load(self.target.key)
             self._restore_block_cooldown_from_runs()
 
+    @chrome_documents.document_session()
     def run(self) -> Dict[str, object]:
         blocked_until = parse_optional_datetime(self.source_state.blocked_until)
         if blocked_until and blocked_until > self.cycle_started_at and not self.retry_source_block:
@@ -1513,6 +1516,7 @@ class CrawlCycle:
                 html = self.fetcher(url, timeout_seconds)
                 break
             except CrawlBlockedError as exc:
+                self.block_response = exc.block_response
                 self.runtime.block(str(exc))
                 raise AssertionError("CycleRuntime.block always raises")
             except CrawlTimeoutError as exc:
@@ -1944,6 +1948,8 @@ class CrawlCycle:
             "error": error,
             "phases": [asdict(item) for item in summaries],
         }
+        if status == "blocked" and self.block_response:
+            result["block_response"] = self.block_response
         if (self.config.recent_first and self.mode == CYCLE_MODE_BACKFILL and self.client
                 and status in {"partial", "completed"} and self.coverage):
             result["recent_coverage"] = recent_coverage_sample(
@@ -2253,4 +2259,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    chrome_documents.configure_cli()
     main()

@@ -1,7 +1,7 @@
 const GITHUB_API_ROOT = "https://api.github.com";
 const UNQUEUED_CANCEL_CONFLICT_MESSAGE =
   "Cannot cancel a workflow run that has not been queued yet.";
-const PUBLIC_DESTINATION = "dcinside";
+const DC_DESTINATION = "dcinside";
 const FMKOREA_DESTINATION = "fmkorea";
 const GAME_NEWS_DESTINATION = "game-news";
 const AI_PRACTICE_DESTINATION = "ai-practice";
@@ -14,19 +14,20 @@ const AI_PRACTICE_WORKFLOW = "scan-ai-practice.yml";
 export const GITHUB_API_VERSION = "2022-11-28";
 export const RECENT_DISPATCH_WINDOW_MS = 10 * 60 * 1000;
 export const STALE_QUEUED_RUN_MS = 45 * 60 * 1000;
-// Ten managed dispatches cover the 45-minute stale window with margin.
-export const RUN_LIST_PAGE_SIZE = 10;
+// DC and FM now share repository history with AI and news. Keep the full
+// 45-minute queue window visible even when there are extra manual runs.
+export const RUN_LIST_PAGE_SIZE = 30;
 
 export const SCHEDULES = Object.freeze({
   "7,22,37,52 * * * *": Object.freeze({
     kind: "hot",
     workflow: DC_HOT_WORKFLOW,
-    destinations: Object.freeze([PUBLIC_DESTINATION, FMKOREA_DESTINATION]),
+    destinations: Object.freeze([DC_DESTINATION, FMKOREA_DESTINATION]),
   }),
   "56 */6 * * *": Object.freeze({
     kind: "backfill",
     workflow: DC_BACKFILL_WORKFLOW,
-    destinations: Object.freeze([PUBLIC_DESTINATION]),
+    destinations: Object.freeze([DC_DESTINATION]),
   }),
   "17 * * * *": Object.freeze({
     kind: "game-news",
@@ -42,7 +43,7 @@ export const SCHEDULES = Object.freeze({
   }),
 });
 
-const PUBLIC_MANAGED_WORKFLOWS = new Set([
+const DC_MANAGED_WORKFLOWS = new Set([
   DC_HOT_WORKFLOW,
   DC_BACKFILL_WORKFLOW,
 ]);
@@ -121,7 +122,7 @@ export function decideDispatch({
   nowMs,
   recentWindowMs = RECENT_DISPATCH_WINDOW_MS,
   staleQueuedMs = STALE_QUEUED_RUN_MS,
-  managedWorkflows = PUBLIC_MANAGED_WORKFLOWS,
+  managedWorkflows = DC_MANAGED_WORKFLOWS,
 }) {
   const recentSameDispatch = runs.find((run) =>
     // AI manual validation does not advance its persisted collection clock.
@@ -213,12 +214,12 @@ function optionalDispatchConfig(env, bindingName) {
 function destinationsForSchedule(schedule, env, nowMs) {
   const destinations = [];
   for (const destination of schedule.destinations) {
-    if (destination === PUBLIC_DESTINATION) {
+    if (destination === DC_DESTINATION) {
       destinations.push({
         destination,
         repositoryBinding: "GITHUB_REPOSITORY",
         schedule: { kind: schedule.kind, workflow: schedule.workflow },
-        managedWorkflows: PUBLIC_MANAGED_WORKFLOWS,
+        managedWorkflows: DC_MANAGED_WORKFLOWS,
         allowUnqueuedStaleReplacement: true,
       });
       continue;

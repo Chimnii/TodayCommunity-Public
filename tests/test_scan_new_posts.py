@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import sqlite3
 import socket
 import unittest
@@ -151,6 +152,62 @@ class BlockDetectionTests(unittest.TestCase):
 
 
 class FetchHtmlTests(unittest.TestCase):
+    def test_dc_evidence_compares_the_final_origin_without_exposing_redirects(self):
+        url = get_target("dcinside-singularity").page_url(1)
+        for final, same in (("https://GALL.DCINSIDE.COM:443/private", True),
+                            ("https://gall.dcinside.com:444/private", False),
+                            ("https://gall.dcinside.com.other.test/private", False),
+                            ("https://gall.dcinside.com:bad/private", None)):
+            with self.subTest(final=final):
+                failure = error.HTTPError(final, 403, "blocked", {}, None)
+                with patch("crawler.jobs.scan_new_posts.request.urlopen", side_effect=failure):
+                    with self.assertRaises(CrawlBlockedError) as caught:
+                        fetch_html(url)
+                self.assertIs(caught.exception.block_response.get("same_origin"), same)
+                self.assertNotIn("private", str(caught.exception.block_response))
+
+    def test_dc_challenge_header_stops_before_reading_even_a_success_response(self):
+        url = get_target("dcinside-ai-utilize").page_url(1)
+        with patch("crawler.jobs.scan_new_posts.request.urlopen") as transport:
+            response = transport.return_value.__enter__.return_value
+            response.status = 200
+            response.url = "https://example.test/secret"
+            response.headers = {"cf-mitigated": "challenge", "Set-Cookie": "private"}
+            with self.assertRaises(CrawlBlockedError) as caught:
+                fetch_html(url)
+            response.read.assert_not_called()
+        self.assertEqual(caught.exception.block_response, {
+            "http_status": 200, "same_origin": False, "cf_mitigated": "challenge",
+        })
+        self.assertNotIn("secret", str(caught.exception))
+
+    def test_dc_block_without_marker_never_infers_challenge_from_ray_or_body(self):
+        url = get_target("dcinside-singularity").page_url(1)
+        for status in (403, 429, 430):
+            with self.subTest(status=status):
+                body = io.BytesIO(b"<title>Just a moment...</title>")
+                headers = {"CF-Mitigated": "challenge-other", "CF-Ray": "0123456789abcdef-ICN\nsecret"}
+                failure = error.HTTPError(url, status, "private", headers, body)
+                with patch("crawler.jobs.scan_new_posts.request.urlopen", side_effect=failure):
+                    with self.assertRaises(CrawlBlockedError) as caught:
+                        fetch_html(url)
+                self.assertTrue(body.closed)
+                self.assertEqual(caught.exception.block_response, {
+                    "http_status": status, "same_origin": True,
+                })
+                self.assertNotIn("private", str(caught.exception))
+
+    def test_dc_unmarked_unavailable_and_other_origins_keep_existing_classification(self):
+        for url, headers in (
+            (get_target("dcinside-singularity").page_url(1), {"CF-Ray": "0123456789abcdef-ICN"}),
+            ("https://other.test/list", {"CF-Mitigated": "challenge"}),
+        ):
+            with self.subTest(url=url):
+                failure = error.HTTPError(url, 503, "unavailable", headers, None)
+                with patch("crawler.jobs.scan_new_posts.request.urlopen", side_effect=failure):
+                    with self.assertRaises(CrawlTransientError):
+                        fetch_html(url)
+
     def test_supports_a_caller_owned_transport(self) -> None:
         class Response:
             def __enter__(self):

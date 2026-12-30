@@ -58,20 +58,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         default=is_truthy(get_env("TC_PERSIST", "0")),
     )
-    display = parser.add_mutually_exclusive_group()
-    display.add_argument(
-        "--headed",
-        dest="headless",
-        action="store_false",
-        help="Show the dedicated Chrome window (recommended for initial tests).",
-    )
-    display.add_argument(
-        "--headless",
-        dest="headless",
-        action="store_true",
-        help="Run installed Chrome in its current headless mode.",
-    )
-    parser.set_defaults(headless=None)
+    parser.add_argument("--headed", action="store_true", help="Use dedicated Chrome (the only browser mode).")
     return parser.parse_args()
 
 
@@ -149,7 +136,7 @@ def main() -> None:
             database_id=get_required_env("TC_CF_DATABASE_ID"),
             api_token=get_required_env("TC_CF_API_TOKEN"),
         )
-    browser_config = FmkoreaBrowserConfig.from_env(headless=args.headless)
+    browser_config = FmkoreaBrowserConfig.from_env()
     result = run_local_fmkorea_sources(
         mode=args.mode,
         client=client,

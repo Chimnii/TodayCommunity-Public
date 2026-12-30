@@ -1,1 +1,1 @@
-playwright==1.61.0
+# No Python browser driver. Requires Node.js 22.19+, Chrome and the shared raw-cdp module.

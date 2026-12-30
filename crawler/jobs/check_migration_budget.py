@@ -18,6 +18,8 @@ INDEX_COLUMNS = {
 WORKFLOWS = (
     ("Chimnii/TodayCommunity-Public", "scan-dcinside.yml"),
     ("Chimnii/TodayCommunity-Public", "scan-dcinside-backfill.yml"),
+    ("Chimnii/TodayCommunity", "scan-dcinside.yml"),
+    ("Chimnii/TodayCommunity", "scan-dcinside-backfill.yml"),
     ("Chimnii/TodayCommunity", "scan-fmkorea.yml"),
     ("Chimnii/TodayCommunity", "scan-game-news.yml"),
 )

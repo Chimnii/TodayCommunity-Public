@@ -81,6 +81,24 @@ test("deployed Cron triggers exactly match the supported schedules", () => {
   assert.ok(WRANGLER_CONFIG.triggers.crons.includes("43 * * * *"));
 });
 
+test("production dispatches both DC modes to private Chrome without duplicating public jobs", async () => {
+  const env = { ...WRANGLER_CONFIG.vars, GITHUB_DISPATCH_TOKEN: ENV.GITHUB_DISPATCH_TOKEN };
+  const sent = [];
+  for (const cron of ["7,22,37,52 * * * *", "56 */6 * * *"]) {
+    await dispatchScheduledWorkflow({
+      cron, env, now: () => NOW,
+      fetchImpl: async (url, options) => {
+        assert.ok(url.startsWith("https://api.github.com/repos/Chimnii/TodayCommunity/actions/"));
+        if (options.method === "GET") return jsonResponse({ workflow_runs: [] });
+        sent.push(new URL(url).pathname.split("/").at(-2));
+        assert.equal(JSON.parse(options.body).ref, "main");
+        return noContentResponse();
+      },
+    });
+  }
+  assert.deepEqual(sent.sort(), ["scan-dcinside-backfill.yml", "scan-dcinside.yml", "scan-fmkorea.yml"]);
+});
+
 test("AI hourly opportunity is disabled until its explicit enable flag is set", async () => {
   for (const flag of [undefined, "0"]) {
     const result = await dispatchScheduledWorkflow({

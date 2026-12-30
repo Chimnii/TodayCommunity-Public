@@ -3,13 +3,17 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import re
 import socket
 import sys
 import time
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from typing import Callable, Dict, Iterable, List, Optional
 from urllib import error, request
+from urllib.parse import urlsplit
 
+from crawler import chrome_documents
 from crawler.archive_stats import (
     PostStatsTransition,
     load_subject_counts,
@@ -47,6 +51,7 @@ DEFAULT_USER_AGENT = (
 )
 DEFAULT_PAGE_DELAY_SECONDS = 15.0
 BLOCKED_HTML_HINTS = (
+    ("<title>just a moment", "browser challenge"),
     ("cf-browser-verification", "Cloudflare browser challenge"),
     ("/cdn-cgi/challenge-platform/", "Cloudflare browser challenge"),
     ("cf-chl-", "Cloudflare browser challenge"),
@@ -71,6 +76,10 @@ class CrawlError(RuntimeError):
 class CrawlBlockedError(CrawlError):
     """Raised when the source appears to be rate limited or blocked."""
 
+    def __init__(self, message: str, *, block_response: Optional[dict] = None):
+        super().__init__(message)
+        self.block_response = block_response
+
 
 class CrawlSourceError(CrawlError):
     """Raised when the source response is unavailable or unparsable."""
@@ -92,6 +101,61 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _dc_origin(url: str) -> Optional[bool]:
+    try:
+        parts = urlsplit(url)
+        if parts.hostname:
+            return (parts.scheme == "https" and parts.hostname == "gall.dcinside.com"
+                    and parts.port in (None, 443))
+    except ValueError:
+        pass
+    return None
+
+
+def _dc_response_evidence(url: str, response: object) -> dict:
+    """Keep only bounded evidence for the job output, never raw headers or HTML."""
+    if not _dc_origin(url):
+        return {}
+    evidence = {}
+    status = getattr(response, "status", None)
+    if isinstance(status, int) and 100 <= status <= 599:
+        evidence["http_status"] = status
+    final_url = getattr(response, "url", None)
+    if isinstance(final_url, str) and (same_origin := _dc_origin(final_url)) is not None:
+        evidence["same_origin"] = same_origin
+    headers = getattr(response, "headers", None) or {}
+    for name, value in headers.items():
+        if not isinstance(value, str):
+            continue
+        if name.lower() == "cf-mitigated" and value.strip(" \t").lower() == "challenge":
+            evidence["cf_mitigated"] = "challenge"
+        if name.lower() == "cf-ray" and re.fullmatch(r"[0-9A-Fa-f]{16}-[A-Z]{3}", value):
+            evidence["cf_ray"] = value
+    return evidence
+
+
+def _read_list_response(url: str, opened) -> str:
+    # An error closing a confirmed block must not cause retries or sibling requests.
+    blocked = ""
+    try:
+        with opened as response:
+            evidence = _dc_response_evidence(url, response)
+            if evidence.get("cf_mitigated"):
+                blocked = "Cloudflare challenge"
+            else:
+                html = response.read().decode("utf-8", errors="replace")
+                blocked = detect_blocked_html(html)
+                if not blocked:
+                    return html
+    except (OSError, http.client.HTTPException):
+        if not blocked:
+            raise
+    raise CrawlBlockedError(
+        f"Blocked by source: detected {blocked} while requesting {url}.",
+        block_response=evidence or None,
+    )
+
+
 def fetch_html(
     url: str,
     timeout_seconds: float = 30.0,
@@ -105,18 +169,38 @@ def fetch_html(
             "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
         },
     )
-    transport = open_url or request.urlopen
     try:
-        with transport(http_request, timeout=max(1.0, timeout_seconds)) as response:
-            html = response.read().decode("utf-8", errors="replace")
+        if open_url is None and chrome_documents.enabled():
+            if not re.fullmatch(
+                r"https://gall\.dcinside\.com/mgallery/board/lists/\?id=(thesingularity|ai_utilize)(&page=[1-9]\d*)?", url
+            ):
+                raise CrawlSourceError("Unexpected DC gallery list URL.")
+            limit = 4 * 1024 * 1024
+            opened = chrome_documents.open_document(http_request, timeout=timeout_seconds, limit=limit)
+            if (opened.headers.get_content_type() not in {"text/html", "application/xhtml+xml"}
+                    or int(opened.headers["Content-Length"]) > limit):
+                opened.close()
+                raise CrawlSourceError("Invalid or oversized DC list document.")
+        else:
+            transport = open_url or request.urlopen
+            opened = transport(http_request, timeout=max(1.0, timeout_seconds))
+        return _read_list_response(url, opened)
     except error.HTTPError as exc:
-        if exc.code in {403, 429, 430}:
-            raise CrawlBlockedError(f"Blocked by source with HTTP {exc.code} while requesting {url}.") from exc
+        evidence = _dc_response_evidence(url, exc)
+        if exc.code in {401, 403, 429, 430} or evidence.get("cf_mitigated"):
+            with suppress(OSError, http.client.HTTPException):
+                exc.close()
+            raise CrawlBlockedError(
+                f"Blocked by source with HTTP {exc.code} while requesting {url}.",
+                block_response=evidence or None,
+            ) from exc
         if exc.code == 408 or 500 <= exc.code <= 599:
             raise CrawlTransientError(
                 f"Source returned transient HTTP {exc.code} while requesting {url}."
             ) from exc
         raise CrawlSourceError(f"Source returned HTTP {exc.code} while requesting {url}.") from exc
+    except chrome_documents.ChromeError as exc:
+        raise CrawlSourceError(str(exc)) from exc
     except error.URLError as exc:
         if isinstance(exc.reason, (TimeoutError, socket.timeout)):
             raise CrawlTimeoutError(f"Timed out while requesting {url}.") from exc
@@ -130,15 +214,8 @@ def fetch_html(
             f"Connection was interrupted while requesting {url}: {exc}."
         ) from exc
 
-    blocked_reason = detect_blocked_html(html)
-    if blocked_reason:
-        raise CrawlBlockedError(
-            f"Blocked by source: detected {blocked_reason} while requesting {url}."
-        )
 
-    return html
-
-
+@chrome_documents.document_session()
 def scan_target(target: TargetBoard, pages: int, page_delay_seconds: float, *, include_all=False) -> Dict[str, object]:
     deduped: Dict[str, dict] = {}
     scanned_posts = 0
@@ -1050,4 +1127,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    chrome_documents.configure_cli()
     main()

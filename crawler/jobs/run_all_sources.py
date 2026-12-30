@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, List, Optional
 
+from crawler import chrome_documents
 from crawler.config import get_env, get_required_env, is_truthy
 from crawler.d1 import (
     D1Client,
@@ -212,6 +213,7 @@ def _propagate_origin_cooldown(
         save_source_state(client, state)
 
 
+@chrome_documents.document_session()
 def run_all_targets(
     *,
     mode: str,
@@ -273,6 +275,7 @@ def run_all_targets(
                 "status": skip_status,
                 "stop_reason": "origin_blocked",
                 "blocked_by": blocked_by,
+                "source_requests": 0,
             }
             try:
                 _record_origin_skip(
@@ -390,4 +393,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    chrome_documents.configure_cli()
     main()

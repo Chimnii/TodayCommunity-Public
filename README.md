@@ -4,6 +4,6 @@
 
 서비스: [todaycommunity.chimnii.kr](https://todaycommunity.chimnii.kr)
 
-DC Hot 수집 오류는 해당 GitHub Actions 실행에서 확인합니다. 출처별 결과는 수집 로그와 실행 요약에 남습니다. DC Backfill은 자체 연속 실패 판정을 사용합니다.
+정기 수집은 별도 비공개 실행기에서 처리합니다. 이 저장소의 DC 워크플로는 수동 실행용이며 Pages와 Scheduler는 공개 배포 워크플로로 관리합니다.
 
 이 저장소에는 별도의 오픈소스 라이선스가 없습니다.

@@ -426,8 +426,35 @@ class CrawlWorkflowContractTests(unittest.TestCase):
         }
         self.assertEqual(
             workflow_names,
-            {"scan-fmkorea.yml", "scan-game-news.yml", "scan-ai-practice.yml"},
+            {"scan-fmkorea.yml", "scan-game-news.yml", "scan-ai-practice.yml",
+             "scan-dcinside.yml", "scan-dcinside-backfill.yml"},
         )
+
+    def test_scheduled_dc_uses_private_windows_chrome_for_both_modes(self):
+        if not IS_PRIVATE_SOURCE:
+            self.skipTest("Windows collection workflows are private")
+        for mode, name in (("hot", "scan-dcinside.yml"), ("backfill", "scan-dcinside-backfill.yml")):
+            workflow = (ACTIVE_PRIVATE_WORKFLOWS / name).read_text(encoding="utf-8")
+            self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
+            self.assertIn("runs-on: [self-hosted, Windows, X64, todaycommunity-fm]", workflow)
+            self.assertIn("group: scan-dcinside", workflow)
+            self.assertIn("cancel-in-progress: false", workflow)
+            self.assertIn(CHECKOUT_PIN, workflow)
+            self.assertNotIn("persist-credentials: true", workflow)
+            self.assertIn('TC_DOCUMENT_TRANSPORT: "cdp"', workflow)
+            self.assertLess(workflow.index("-m crawler.chrome_documents"), workflow.index("secrets.TC_CF_"))
+            self.assertIn(f"-m crawler.jobs.run_all_sources --mode {mode} --persist", workflow)
+            self.assertIn('TC_REQUEST_INTERVAL_SECONDS: "10"', workflow)
+            self.assertIn('TC_BLOCK_COOLDOWN_HOURS: "6"', workflow)
+            self.assertIn('TC_FINALIZATION_AGE_HOURS: "12"', workflow)
+            if mode == "backfill":
+                self.assertIn("failure-streak-gate:", workflow)
+                self.assertIn("crawler.jobs.enforce_failure_streak", workflow)
+                self.assertIn('TC_CYCLE_MAX_SECONDS: "600"', workflow)
+            else:
+                self.assertIn("default: 180", workflow)
+                self.assertIn("default: 3", workflow)
+                self.assertIn("inputs.retry_source_block", workflow)
 
     def test_ai_practice_queues_independently_and_uses_bounded_existing_runtime(self) -> None:
         if not IS_PRIVATE_SOURCE:
@@ -493,9 +520,10 @@ class CrawlWorkflowContractTests(unittest.TestCase):
             workflow,
         )
         self.assertIn('      TC_FMKOREA_CDP_PORT: "0"', workflow)
-        self.assertIn('TC_FMKOREA_HEADLESS: "1"', workflow)
+        self.assertNotIn("TC_FMKOREA_HEADLESS", workflow)
+        self.assertEqual(workflow.count('"--headed"'), 2)
         self.assertIn('TC_FMKOREA_REQUEST_INTERVAL_SECONDS: "10"', workflow)
-        self.assertIn("crawler/requirements-fmkorea-browser.txt", workflow)
+        self.assertIn("-m crawler.chrome_documents", workflow)
         self.assertIn("--mode", workflow)
         self.assertIn('"hot"', workflow)
         self.assertNotIn('"backfill"', workflow)
@@ -505,7 +533,8 @@ class CrawlWorkflowContractTests(unittest.TestCase):
     def test_hot_and_curation_workflows_report_job_failures_directly(self) -> None:
         paths = [WORKFLOWS / "scan-dcinside.yml"]
         if IS_PRIVATE_SOURCE:
-            paths.extend(ACTIVE_PRIVATE_WORKFLOWS.glob("scan-*.yml"))
+            paths.extend(path for path in ACTIVE_PRIVATE_WORKFLOWS.glob("scan-*.yml")
+                         if path.name != "scan-dcinside-backfill.yml")
         for path in paths:
             with self.subTest(workflow=path.name):
                 workflow = path.read_text(encoding="utf-8")
@@ -554,7 +583,7 @@ class CrawlWorkflowContractTests(unittest.TestCase):
         ):
             self.assertIn(f"secrets.{secret_name}", workflow)
 
-    def test_private_game_news_workflow_is_isolated_and_headless(self) -> None:
+    def test_private_game_news_workflow_is_isolated_and_uses_raw_cdp(self) -> None:
         if self.game_news is None:
             self.skipTest("running in the public mirror")
 
@@ -574,8 +603,8 @@ class CrawlWorkflowContractTests(unittest.TestCase):
             "-ExecutionPolicy Bypass -File {0}",
             workflow,
         )
-        self.assertEqual(workflow.count('TC_GAME_NEWS_HEADLESS: "1"'), 2)
-        self.assertNotIn('TC_GAME_NEWS_HEADLESS: "0"', workflow)
+        self.assertNotIn("TC_GAME_NEWS_HEADLESS", workflow)
+        self.assertIn("-m crawler.chrome_documents", workflow)
         self.assertNotIn("TC_FMKOREA_", workflow)
         self.assertNotIn(r"C:\ProgramData\TodayCommunity", workflow)
         self.assertNotIn("playwright install", workflow)
