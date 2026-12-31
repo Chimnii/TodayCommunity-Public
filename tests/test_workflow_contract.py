@@ -427,8 +427,27 @@ class CrawlWorkflowContractTests(unittest.TestCase):
         self.assertEqual(
             workflow_names,
             {"scan-fmkorea.yml", "scan-game-news.yml", "scan-ai-practice.yml",
-             "scan-dcinside.yml", "scan-dcinside-backfill.yml"},
+             "scan-dcinside.yml", "scan-dcinside-backfill.yml", "curate-dcinside.yml"},
         )
+
+    def test_private_curation_follows_only_our_completed_dc_collections(self):
+        if not IS_PRIVATE_SOURCE:
+            self.skipTest("DC curation uses the private runner")
+        workflow = (ACTIVE_PRIVATE_WORKFLOWS / "curate-dcinside.yml").read_text(encoding="utf-8")
+        for mode in ("scan-dcinside.yml", "scan-dcinside-backfill.yml"):
+            trigger = (ACTIVE_PRIVATE_WORKFLOWS / mode).read_text(encoding="utf-8").splitlines()[0]
+            self.assertIn('"' + trigger.removeprefix("name: ") + '"', workflow)
+        for required in ("workflow_run:", "types: [completed]", "branches: [main]",
+                         "workflow_run.event == 'workflow_dispatch'",
+                         "workflow_run.head_repository.full_name == github.repository",
+                         "workflow_run.conclusion == 'success'", "group: dc-curation",
+                         "cancel-in-progress: false", "contents: read", CHECKOUT_PIN,
+                         "persist-credentials: false", "todaycommunity-game-news",
+                         'TC_DOCUMENT_TRANSPORT: "cdp"', "-m dc_curation.runner"):
+            self.assertIn(required, workflow)
+        self.assertNotIn("head_sha", workflow)
+        self.assertNotIn("dc_curation.runner", (ACTIVE_PRIVATE_WORKFLOWS / "scan-ai-practice.yml")
+                         .read_text(encoding="utf-8"))
 
     def test_scheduled_dc_uses_private_windows_chrome_for_both_modes(self):
         if not IS_PRIVATE_SOURCE:

@@ -129,11 +129,11 @@ def _curation_intake(result):
             'image_requests_budget_used', 'images_seen', 'image_no_budget', 'image_partial_budget',
             'image_only_no_budget', 'review_incomplete_images')
     counts = {key: stats.get(key, 0) for key in keys}
-    if any(type(n) is not int or not 0 <= n <= 480 for n in counts.values()):
+    if any(type(n) is not int or not 0 <= n < 2**53 for n in counts.values()):
         return None
     outcomes = sum(counts[k] for k in ('approved', 'excluded', 'skipped', 'review', 'unavailable', 'deferred'))
-    if (counts['paused_galleries'] > 2 or not outcomes <= counts['body_requests'] <= 32
-            or counts['selected'] > min(16, counts['titles'])
+    if (counts['paused_galleries'] > 2 or outcomes > counts['body_requests']
+            or counts['selected'] > counts['titles']
             or counts['image_demand'] > 4 * counts['body_requests']
             or counts['image_no_budget'] + counts['image_partial_budget'] > counts['body_requests']
             or not counts['images_seen'] <= counts['image_requests_budget_used'] <= min(32, counts['image_demand'])

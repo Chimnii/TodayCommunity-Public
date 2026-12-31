@@ -88,7 +88,10 @@ class OperationsTest(unittest.TestCase):
         self.assertEqual(partial['intake']['published'], 0)
         self.add(120, 'curation', {'status': 'failed', 'counts': sample})
         self.assertNotIn('intake', self.state('curation')['pipeline'])
-        for key, value in [('selected', 17), ('image_demand', 105), ('review', 2),
+        self.add(150, 'curation', {'status': 'completed', 'counts': {
+            **sample, 'titles': 900, 'selected': 77, 'body_requests': 43}})
+        self.assertEqual(self.state('curation')['pipeline']['intake']['selected'], 77)
+        for key, value in [('selected', 256), ('image_demand', 105), ('review', 2),
                            ('images_seen', 23), ('paused_galleries', True), ('deferred', -1)]:
             self.add(180, 'curation', {'status': 'completed', 'counts': {**sample, key: value}})
             self.assertNotIn('intake', self.state('curation')['pipeline'])

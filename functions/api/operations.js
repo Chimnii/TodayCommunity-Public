@@ -60,8 +60,8 @@ function intakeSummary(lane, source, event) {
       "unavailable", "deferred", "published", "paused_galleries", "image_demand",
       "image_requests_budget_used", "images_seen", "image_no_budget", "image_partial_budget",
       "image_only_no_budget", "review_incomplete_images"];
-    if (keys.some(key => !Number.isSafeInteger(value[key]) || value[key] < 0 || value[key] > 480) ||
-        value.paused_galleries > 2 || value.body_requests > 32 || value.selected > Math.min(16, value.titles) ||
+    if (keys.some(key => !Number.isSafeInteger(value[key]) || value[key] < 0) ||
+        value.paused_galleries > 2 || value.selected > value.titles ||
         ["approved", "excluded", "skipped", "review", "unavailable", "deferred"]
           .reduce((sum, key) => sum + value[key], 0) > value.body_requests ||
         value.image_demand > 4 * value.body_requests ||

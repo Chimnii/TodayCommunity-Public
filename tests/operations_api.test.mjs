@@ -220,7 +220,9 @@ test("DC curation only returns plausible numeric counts for the last pipeline", 
     return data.lanes.find(row => row.lane === "curation").events[0];
   }
   assert.deepEqual((await readLast({})).intake, sample);
-  for (const bad of [{ selected: 17 }, { body_requests: 33 }, { images_seen: 23 }, { review: 3 },
+  const large = { titles: 900, selected: 77, body_requests: 43 };
+  assert.deepEqual((await readLast(large)).intake, { ...sample, ...large });
+  for (const bad of [{ selected: 256 }, { body_requests: 25 }, { images_seen: 23 }, { review: 3 },
     { review_incomplete_images: 2 }, { image_only_no_budget: 1 }, { paused_galleries: "1" }]) {
     assert.equal((await readLast(bad)).intake, undefined);
   }
