@@ -17,7 +17,7 @@ from crawler.jobs.run_fmkorea_cycle import (
     FmkoreaCycle,
     run_fmkorea_target,
 )
-from crawler.jobs.scan_new_posts import CrawlTransientError, upsert_source
+from crawler.jobs.scan_new_posts import CrawlBlockedError, CrawlTransientError, upsert_source
 from crawler.runtime import CycleRuntime
 from crawler.state import get_source_state, save_source_state
 from crawler.targets import TargetBoard, get_target
@@ -447,6 +447,29 @@ class FmkoreaBackfillCycleTests(unittest.TestCase):
         assert state is not None
         self.assertEqual(result["status"], "failed")
         self.assertEqual(state.backfill_page_hint, 2)
+
+    def test_browser_block_propagates_retry_after_to_sibling_feeds(self):
+        from crawler.jobs.run_all_sources import run_all_targets
+
+        client = SqliteClient()
+        targets = [get_target(key) for key in ("fmkorea-best-munich-search", "fmkorea-bayern-board")]
+        calls = []
+        evidence = {"http_status": 430, "retry_after_seconds": 28800}
+
+        def blocked(url, timeout_seconds):
+            calls.append(url)
+            raise CrawlBlockedError("HTTP 430", block_response=evidence)
+
+        def runner(target, mode, client):
+            return run_fmkorea_target(target, mode, client=client, fetcher=blocked)
+
+        result = run_all_targets(mode=CYCLE_MODE_HOT, targets=targets, client=client, runner=runner)
+        self.assertEqual(calls, [targets[0].page_url(1)])
+        self.assertEqual(result["results"][0]["block_response"], {**evidence, "page": 1})
+        for target in targets:
+            state = get_source_state(client, target.key)
+            self.assertEqual(datetime.fromisoformat(state.blocked_until) -
+                             datetime.fromisoformat(state.last_blocked_at), timedelta(hours=8))
 
     def test_http_block_statuses_stop_once_and_set_cooldown(self) -> None:
         for status in (403, 429, 430):

@@ -192,6 +192,7 @@ def _propagate_origin_cooldown(
     client: Optional[D1Client],
     targets: Iterable[TargetBoard],
     reason: str,
+    retry_after_seconds: int = 0,
 ) -> None:
     """Copy an observed origin block to every feed without mixing cursors."""
 
@@ -208,7 +209,8 @@ def _propagate_origin_cooldown(
         state.last_blocked_at = blocked_at_text
         state.last_block_reason = reason[:500]
         state.blocked_until = canonical_utc(
-            blocked_at + timedelta(hours=target.block_cooldown_hours)
+            blocked_at + max(timedelta(hours=target.block_cooldown_hours),
+                             timedelta(seconds=retry_after_seconds))
         )
         save_source_state(client, state)
 
@@ -336,6 +338,7 @@ def run_all_targets(
                             or result.get("error")
                             or f"{target.key} reported an origin-level block"
                         ),
+                        retry_after_seconds=(result.get("block_response") or {}).get("retry_after_seconds", 0),
                     )
                 except Exception as exc:
                     result["persistence_error"] = (

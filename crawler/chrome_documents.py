@@ -9,6 +9,7 @@ import queue
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -77,10 +78,11 @@ def _child_environment():
 class DocumentPage:
     """Python owns the worker. TrainerKTX owns Chrome, its target and its input."""
 
-    def __init__(self, *, chrome=None, port=0, root=None, containment_factory=KillOnCloseProcessJob):
+    def __init__(self, *, chrome=None, port=0, root=None, fm_session=False, containment_factory=KillOnCloseProcessJob):
         self.chrome = str(chrome or "")
         self._requested_port = self.port = port
         self.root = root
+        self._fm_session = fm_session
         self.containment_factory = containment_factory
         self.process = None
         self.snapshot = None
@@ -105,8 +107,13 @@ class DocumentPage:
             dir=self.root, prefix="tc-raw-cdp-", ignore_cleanup_errors=True))
         self._profile = str(Path(profile).resolve())
         self._job = self._stack.enter_context(self.containment_factory())
+        command = [node, str(BRIDGE), engine]
+        if os.name == "nt":
+            # Keep TrainerKTX headed, including normal layout and CDP input.
+            # The private launcher sets STARTUPINFO.lpDesktop for the entire tree.
+            command = [sys.executable, "-I", "-S", str(BRIDGE.with_name("desktop_worker.py")), node, engine]
         child = subprocess.Popen(
-            [node, str(BRIDGE), str(engine)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=_child_environment(),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -114,7 +121,10 @@ class DocumentPage:
         self._stack.callback(child.stdout.close)
         self._stack.callback(child.stdin.close)
         self._stack.callback(self._shutdown, child)
-        self._job.assign(child)  # Node waits for stdin before launching Chrome.
+        self._job.assign(child)  # No Chrome descendants before containment.
+        if os.name == "nt":
+            child.stdin.write(b"1")
+            child.stdin.flush()
         self._replies = queue.Queue()
         self._reader = threading.Thread(target=self._pump, args=(child.stdout, self._replies), daemon=True)
         self._reader.start()
@@ -166,7 +176,8 @@ class DocumentPage:
             safe = {k: v for k, v in (headers or {}).items()
                     if k.lower() in {"accept", "accept-language", "user-agent"}}
             request = dict(root=self._profile, chrome=self.chrome, port=self.port, url=url, limit=limit,
-                           render=render, headers=safe, deadline=int((time.time() + deadline - time.monotonic()) * 1000))
+                           render=render, fmSession=self._fm_session, headers=safe,
+                           deadline=int((time.time() + deadline - time.monotonic()) * 1000))
             self.process.stdin.write((json.dumps(request) + "\n").encode())
             self.process.stdin.flush()
             line = self._replies.get(timeout=max(0, deadline - time.monotonic()) + 0.3)

@@ -164,6 +164,34 @@ class LocalChromeTests(unittest.TestCase):
             "/redirect", "/block", "/challenge", "/slow", "/next",
         )])
 
+    def test_fm_session_only_survives_successful_pages_in_one_sweep(self):
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append(self.headers.get("Cookie"))
+                self.send_response(430 if self.path == "/block" else 200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Set-Cookie", "session=fixture; Path=/; HttpOnly")
+                self.end_headers()
+                self.wfile.write(b'<a href="/next">next</a>')
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        for paths in (("/", "/next", "/block", "/reset"), ("/",)):
+            with chrome.DocumentPage(fm_session=True) as doc:
+                for path in paths:
+                    response = doc.read(base + path, deadline=time.monotonic() + 8, limit=2048)
+                    self.assertNotIn("set-cookie", response.headers)
+                    self.assertEqual(response.status, 430 if path == "/block" else 200)
+        self.assertEqual(seen, [None, "session=fixture", "session=fixture", None, None])
+
     def test_no_browser_credentials_or_node_injection(self):
         with patch.dict(os.environ, TC_CF_API_TOKEN="secret", NODE_OPTIONS="test", OPENAI_API_KEY="key"):
             env = chrome._child_environment()

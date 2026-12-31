@@ -137,6 +137,7 @@ class FmkoreaCycle:
         )
         self.source_state = SourceState(source_key=target.key)
         self.persistence_warnings: List[str] = []
+        self.block_response = {}
 
         if self.client:
             upsert_source(self.client, self.target, self.run_started_at)
@@ -366,6 +367,7 @@ class FmkoreaCycle:
                     f"FMKorea returned HTTP {exc.code} on page {page}."
                 ) from exc
             except CrawlBlockedError as exc:
+                self.block_response = {**(exc.block_response or {}), "page": page}
                 self.runtime.block(str(exc))
             except CrawlTimeoutError as exc:
                 last_timeout = exc
@@ -479,11 +481,13 @@ class FmkoreaCycle:
             self.persistence_warnings.append(f"Could not record FMKorea run: {exc}")
 
     def _record_block(self, summary: FmkoreaPhaseSummary, reason: str) -> None:
-        blocked_at = self.cycle_started_at
+        elapsed = self.runtime.total_seconds - self.runtime.remaining_seconds()
+        blocked_at = self.cycle_started_at + timedelta(seconds=int(elapsed))
         self.source_state.last_blocked_at = canonical_utc(blocked_at)
         self.source_state.last_block_reason = reason[:500]
         self.source_state.blocked_until = canonical_utc(
-            blocked_at + timedelta(hours=self.target.block_cooldown_hours)
+            blocked_at + max(timedelta(hours=self.target.block_cooldown_hours),
+                             timedelta(seconds=self.block_response.get("retry_after_seconds", 0)))
         )
         if self.client:
             try:
@@ -513,6 +517,8 @@ class FmkoreaCycle:
             "error": error,
             "phase": asdict(summary) if summary is not None else None,
         }
+        if self.block_response:
+            result["block_response"] = self.block_response
         if self.mode == CYCLE_MODE_HOT:
             result["hot_cutoff"] = canonical_utc(self.hot_cutoff)
         if self.client:

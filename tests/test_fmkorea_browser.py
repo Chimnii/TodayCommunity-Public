@@ -227,6 +227,20 @@ class FmkoreaChromeFetchTests(unittest.TestCase):
         with self.assertRaisesRegex(CrawlBlockedError, "browser challenge"):
             attached_session(body='<script src="/cdn-cgi/challenge-platform/x"></script>')(self.URL, 5)
 
+    def test_430_records_only_bounded_diagnostics(self):
+        for value, expected in [("27000", 27000), ("-1", None), ("private", None), ("9" * 80, None)]:
+            session = attached_session(status=430)
+            session._documents.last_action = {"action": "search", "secret": 1}
+            headers = session._documents.read.return_value[1]
+            headers["Retry-After"] = value
+            headers["Set-Cookie"] = "secret=private"
+            with self.assertRaises(CrawlBlockedError) as blocked:
+                session(self.URL, 5)
+            evidence = {"http_status": 430, "challenge": False, "action": "search"}
+            if expected is not None:
+                evidence["retry_after_seconds"] = expected
+            self.assertEqual(blocked.exception.block_response, evidence)
+
     def test_unusable_documents(self):
         for status in (302, 404):
             with self.assertRaises(CrawlSourceError):
