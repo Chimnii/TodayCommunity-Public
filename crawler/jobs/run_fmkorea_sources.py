@@ -11,6 +11,7 @@ from crawler.fmkorea_browser import FmkoreaBrowserConfig, FmkoreaChromeSession
 from crawler.jobs.run_all_sources import run_all_targets
 from crawler.jobs.run_fmkorea_cycle import (
     CYCLE_MODE_HOT,
+    FmkoreaRetryBudget,
     run_fmkorea_target,
 )
 from crawler.targets import TargetBoard, get_target
@@ -98,6 +99,7 @@ def run_local_fmkorea_sources(
             min_navigation_interval_seconds=source_interval,
         )
     session = FmkoreaChromeSession(config)
+    retry_budget = FmkoreaRetryBudget()
     with session:
 
         def runner(
@@ -110,6 +112,7 @@ def run_local_fmkorea_sources(
                 mode=cycle_mode,
                 client=cycle_client,
                 fetcher=session,
+                retry_budget=retry_budget,
             )
 
         result = run_all_targets(

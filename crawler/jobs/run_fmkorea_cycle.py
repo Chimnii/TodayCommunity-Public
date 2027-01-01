@@ -41,6 +41,14 @@ CYCLE_MODE_BACKFILL = "backfill"
 VALID_CYCLE_MODES = (CYCLE_MODE_HOT, CYCLE_MODE_BACKFILL)
 DEFAULT_TRANSIENT_FETCH_ATTEMPTS = 2
 DEFAULT_FETCH_TIMEOUT_SECONDS = 30.0
+MAX_INLINE_RETRY_AFTER_SECONDS = 300
+
+
+@dataclass
+class FmkoreaRetryBudget:
+    """One temporary-block retry across all three serial Hot feeds."""
+
+    used: bool = False
 
 
 @dataclass
@@ -90,6 +98,7 @@ class FmkoreaCycle:
         fetcher: Callable[[str, float], str],
         now: Optional[datetime] = None,
         runtime: Optional[CycleRuntime] = None,
+        retry_budget: Optional[FmkoreaRetryBudget] = None,
         transient_fetch_attempts: int = DEFAULT_TRANSIENT_FETCH_ATTEMPTS,
     ) -> None:
         if target.origin_key != "fmkorea":
@@ -138,6 +147,8 @@ class FmkoreaCycle:
         self.source_state = SourceState(source_key=target.key)
         self.persistence_warnings: List[str] = []
         self.block_response = {}
+        self.retry_budget = retry_budget or FmkoreaRetryBudget()
+        self.block_retry = {}
 
         if self.client:
             upsert_source(self.client, self.target, self.run_started_at)
@@ -332,10 +343,9 @@ class FmkoreaCycle:
         summary.status = "partial"
         summary.stop_reason = "page_limit"
 
-    def _fetch_page(self, page: int, phase: str) -> FmkoreaPage:
-        html = ""
+    def _fetch_html(self, page: int, phase: str, attempts: int) -> str:
         last_timeout: Optional[CrawlTimeoutError] = None
-        for attempt in range(1, self.transient_fetch_attempts + 1):
+        for attempt in range(1, attempts + 1):
             remaining = self.runtime.remaining_seconds(phase)
             spacing = self.runtime.next_request_delay_seconds()
             if remaining <= spacing + 1.0:
@@ -356,34 +366,65 @@ class FmkoreaCycle:
                 )
             timeout_seconds = min(DEFAULT_FETCH_TIMEOUT_SECONDS, remaining)
             try:
-                html = self.fetcher(self.target.page_url(page), timeout_seconds)
-                break
+                return self.fetcher(self.target.page_url(page), timeout_seconds)
             except error.HTTPError as exc:
-                if exc.code in {403, 429, 430}:
-                    self.runtime.block(
-                        f"Blocked by FMKorea with HTTP {exc.code} on page {page}."
-                    )
+                if exc.code in {401, 403, 429, 430}:
+                    from crawler.fmkorea_browser import _block_evidence
+
+                    raise CrawlBlockedError(
+                        f"Blocked by FMKorea with HTTP {exc.code} on page {page}.",
+                        block_response=_block_evidence(exc.code, exc.headers or {}, False, None),
+                    ) from exc
                 raise CrawlSourceError(
                     f"FMKorea returned HTTP {exc.code} on page {page}."
                 ) from exc
-            except CrawlBlockedError as exc:
-                self.block_response = {**(exc.block_response or {}), "page": page}
-                self.runtime.block(str(exc))
             except CrawlTimeoutError as exc:
                 last_timeout = exc
-                if attempt >= self.transient_fetch_attempts:
+                if attempt >= attempts:
                     raise
             except CrawlTransientError:
-                if attempt >= self.transient_fetch_attempts:
+                if attempt >= attempts:
                     raise
             except CrawlSourceError as exc:
                 if "HTTP 430" in str(exc):
-                    self.runtime.block(str(exc))
+                    raise CrawlBlockedError(str(exc), block_response={"http_status": 430}) from exc
                 raise
             finally:
                 self.runtime.complete_request()
-        else:
-            raise CrawlSourceError(f"FMKorea page {page} was not fetched.")
+        raise CrawlSourceError(f"FMKorea page {page} was not fetched.")
+
+    def _fetch_page(self, page: int, phase: str) -> FmkoreaPage:
+        try:
+            html = self._fetch_html(page, phase, self.transient_fetch_attempts)
+        except CrawlBlockedError as first:
+            response = {**(first.block_response or {}), "page": page}
+            delay = response.get("retry_after_seconds", 0)
+            temporary = response.get("http_status") in {429, 430} and (
+                not response.get("challenge")
+                or (response["http_status"] == 430 and response.get("fm_wait_page") is True)
+            )
+            if (
+                phase != HOT_PHASE or self.retry_budget.used or not temporary
+                or delay > MAX_INLINE_RETRY_AFTER_SECONDS
+                or self.runtime.remaining_seconds(phase) <= self.runtime.next_request_delay_seconds() + 1
+            ):
+                self.block_response = response
+                raise
+
+            self.retry_budget.used = True
+            self.block_retry = {**response, "outcome": "failed"}
+            self.runtime.pause_for_retry_after(delay)
+            try:
+                # Do not start another transient retry loop after a refusal.
+                html = self._fetch_html(page, phase, 1)
+            except CrawlBlockedError as second:
+                self.block_retry["outcome"] = "blocked"
+                self.block_response = {**(second.block_response or {}), "page": page}
+                raise
+            except (CrawlSourceError, RuntimeLimitReached) as exc:
+                self.block_response = response
+                self.runtime.block(f"{first} Retry failed: {exc}")
+            self.block_retry["outcome"] = "recovered"
 
         parser = self._parser(page)
         parser.feed(html)
@@ -483,11 +524,12 @@ class FmkoreaCycle:
     def _record_block(self, summary: FmkoreaPhaseSummary, reason: str) -> None:
         elapsed = self.runtime.total_seconds - self.runtime.remaining_seconds()
         blocked_at = self.cycle_started_at + timedelta(seconds=int(elapsed))
+        guard = timedelta(hours=self.target.block_cooldown_hours)
+        advised = timedelta(seconds=self.block_response.get("retry_after_seconds", 0))
         self.source_state.last_blocked_at = canonical_utc(blocked_at)
         self.source_state.last_block_reason = reason[:500]
         self.source_state.blocked_until = canonical_utc(
-            blocked_at + max(timedelta(hours=self.target.block_cooldown_hours),
-                             timedelta(seconds=self.block_response.get("retry_after_seconds", 0)))
+            blocked_at + max(guard, advised)
         )
         if self.client:
             try:
@@ -517,6 +559,8 @@ class FmkoreaCycle:
             "error": error,
             "phase": asdict(summary) if summary is not None else None,
         }
+        if self.block_retry:
+            result["block_retry"] = self.block_retry
         if self.block_response:
             result["block_response"] = self.block_response
         if self.mode == CYCLE_MODE_HOT:
@@ -534,6 +578,7 @@ def run_fmkorea_target(
     client: Optional[D1Client] = None,
     fetcher: Optional[Callable[[str, float], str]] = None,
     now: Optional[datetime] = None,
+    retry_budget: Optional[FmkoreaRetryBudget] = None,
 ) -> Dict[str, object]:
     """Stable entry point used by the all-target workflow orchestrator."""
 
@@ -543,12 +588,16 @@ def run_fmkorea_target(
         config = FmkoreaBrowserConfig.from_env()
         interval = max(config.min_navigation_interval_seconds, target.request_interval_seconds)
         with FmkoreaChromeSession(replace(config, min_navigation_interval_seconds=interval)) as session:
-            return FmkoreaCycle(target=target, mode=mode, client=client, fetcher=session, now=now).run()
+            return FmkoreaCycle(
+                target=target, mode=mode, client=client, fetcher=session, now=now,
+                retry_budget=retry_budget,
+            ).run()
     return FmkoreaCycle(
         target=target,
         mode=mode,
         client=client,
         fetcher=fetcher,
+        retry_budget=retry_budget,
         now=now,
     ).run()
 

@@ -60,8 +60,8 @@ class LocalFmkoreaSweepTests(unittest.TestCase):
         observed = []
         observed_page_limits = []
 
-        def run_target(*, target, mode, client, fetcher):
-            observed.append((target.key, mode, client, fetcher))
+        def run_target(*, target, mode, client, fetcher, retry_budget):
+            observed.append((target.key, mode, client, fetcher, retry_budget))
             observed_page_limits.append(target.hot_max_pages)
             return {
                 "target": target.key,
@@ -88,6 +88,7 @@ class LocalFmkoreaSweepTests(unittest.TestCase):
         self.assertEqual([item[0] for item in observed], list(FMKOREA_LOCAL_TARGET_KEYS))
         self.assertEqual(observed_page_limits, [30, 30, 30])
         self.assertEqual(len({id(item[3]) for item in observed}), 1)
+        self.assertEqual(len({id(item[4]) for item in observed}), 1)
         self.assertTrue(FakeChromeSession.instances[0].entered)
         self.assertTrue(FakeChromeSession.instances[0].exited)
 
@@ -99,7 +100,7 @@ class LocalFmkoreaSweepTests(unittest.TestCase):
             min_navigation_interval_seconds=1.0,
         )
 
-        def run_target(*, target, mode, client, fetcher):
+        def run_target(*, target, mode, client, fetcher, retry_budget):
             observed.append((target, mode, fetcher))
             return {
                 "target": target.key,
@@ -283,7 +284,7 @@ class LocalFmkoreaSweepTests(unittest.TestCase):
     def test_first_origin_block_skips_remaining_feeds_without_calling_runner(self) -> None:
         observed = []
 
-        def blocked_first(*, target, mode, client, fetcher):
+        def blocked_first(*, target, mode, client, fetcher, retry_budget):
             observed.append(target.key)
             return {
                 "target": target.key,

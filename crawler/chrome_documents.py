@@ -194,6 +194,8 @@ class DocumentPage:
             data = base64.b64decode(result["data"], validate=True)
             self.snapshot = result.get("snapshot")
             self.last_action = {key: result.get(key) for key in ("action", "mouse", "moves", "text")}
+            if self._fm_session and result["status"] == 430 and result.get("fmWait") is True:
+                self.last_action["fm_wait_page"] = True
             return DocumentResponse(result["status"], response_headers, data, result["challenge"])
         except Exception as exc:
             self.close()

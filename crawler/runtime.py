@@ -130,6 +130,17 @@ class CycleRuntime:
         deadline = self._deadline_for(phase)
         return max(0.0, deadline - self._monotonic())
 
+    def pause_for_retry_after(self, seconds: float) -> None:
+        """Exclude a bounded server-directed pause from active crawl time."""
+        if seconds <= 0:
+            return
+        self._raise_if_blocked()
+        self._sleep(seconds)
+        self.total_seconds += seconds
+        self.hot_seconds += seconds
+        self._cycle_deadline += seconds
+        self._hot_deadline += seconds
+
     def next_request_delay_seconds(self) -> float:
         """Return the remaining global polite-spacing delay."""
 

@@ -192,6 +192,48 @@ class LocalChromeTests(unittest.TestCase):
                     self.assertEqual(response.status, 430 if path == "/block" else 200)
         self.assertEqual(seen, [None, "session=fixture", "session=fixture", None, None])
 
+    def test_fm_wait_notice_is_scoped_and_never_exported(self):
+        seen = []
+        body = ("<title>에펨코리아 보안 시스템</title>잠시 기다리면 사이트에 자동으로 접속됩니다."
+                "<p>PRIVATE</p>").encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(430)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Retry-After", "300")
+                if self.path == "/cf":
+                    self.send_header("CF-Mitigated", "challenge")
+                self.end_headers()
+                self.wfile.write({
+                    "/other": b"<title>Maintenance</title>",
+                    "/captcha": body + b'<div id="captcha"></div>',
+                    "/limit": body + b"a" * 65536,
+                }.get(self.path, body))
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        paths = ["/wait", "/other", "/captcha", "/cf", "/limit"]
+        with chrome.DocumentPage(fm_session=True) as doc:
+            for path in paths:
+                response = doc.read(base + path, deadline=time.monotonic() + 8, limit=100000)
+                self.assertEqual((response.status, response.data), (430, b""))
+                self.assertEqual(response.headers["Retry-After"], "300")
+                self.assertEqual(response.challenge, path in ("/wait", "/cf", "/captcha"))
+                self.assertEqual(bool(doc.last_action.get("fm_wait_page")), path == "/wait")
+        with chrome.DocumentPage() as doc:
+            response = doc.read(base + "/wait", deadline=time.monotonic() + 8, limit=100000)
+            self.assertFalse(response.challenge)
+            self.assertNotIn("fm_wait_page", doc.last_action)
+        self.assertEqual(seen, paths + ["/wait"])
+
     def test_no_browser_credentials_or_node_injection(self):
         with patch.dict(os.environ, TC_CF_API_TOKEN="secret", NODE_OPTIONS="test", OPENAI_API_KEY="key"):
             env = chrome._child_environment()

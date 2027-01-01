@@ -464,10 +464,11 @@ class FmkoreaChromeSession:
             self._last_navigation_completed_at = self._monotonic()
 
         if challenge or status in {401, 403, 429, 430}:
-            raise CrawlBlockedError(
-                f"Blocked by FMKorea with HTTP {status}.",
-                block_response=_block_evidence(status, headers, challenge, self._documents.last_action.get("action")),
-            )
+            action = self._documents.last_action
+            evidence = _block_evidence(status, headers, challenge, action.get("action"))
+            if status == 430 and challenge and action.get("fm_wait_page") is True:
+                evidence["fm_wait_page"] = True
+            raise CrawlBlockedError(f"Blocked by FMKorea with HTTP {status}.", block_response=evidence)
         if status == 408 or 500 <= status <= 599:
             raise CrawlTransientError(f"FMKorea returned transient HTTP {status}.")
         if status != 200 or len(data) > limit:

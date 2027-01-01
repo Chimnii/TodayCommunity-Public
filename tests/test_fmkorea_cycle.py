@@ -15,6 +15,7 @@ from crawler.jobs.run_fmkorea_cycle import (
     CYCLE_MODE_BACKFILL,
     CYCLE_MODE_HOT,
     FmkoreaCycle,
+    FmkoreaRetryBudget,
     run_fmkorea_target,
 )
 from crawler.jobs.scan_new_posts import CrawlBlockedError, CrawlTransientError, upsert_source
@@ -470,6 +471,107 @@ class FmkoreaBackfillCycleTests(unittest.TestCase):
             state = get_source_state(client, target.key)
             self.assertEqual(datetime.fromisoformat(state.blocked_until) -
                              datetime.fromisoformat(state.last_blocked_at), timedelta(hours=8))
+
+    def test_inline_retry_recovers_once_across_feeds(self):
+        for delay in (0, 300):
+            clock = FakeClock()
+            budget = FmkoreaRetryBudget()
+            calls = []
+            first = get_target("fmkorea-best-munich-search")
+            second = get_target("fmkorea-best-bayern-search")
+
+            def fetch(url, timeout):
+                calls.append((url, clock.value))
+                if len(calls) == 2:
+                    return search_page(first, 1, 1, search_row(99))
+                response = {"http_status": 430}
+                if delay:
+                    response.update(challenge=True, fm_wait_page=True, retry_after_seconds=delay)
+                raise CrawlBlockedError("waiting", block_response=response)
+
+            def run(target):
+                runtime = CycleRuntime(min_request_interval_seconds=10, total_seconds=180,
+                                       hot_seconds=180, monotonic=clock.monotonic, sleep=clock.sleep)
+                return FmkoreaCycle(target=target, mode=CYCLE_MODE_HOT, fetcher=fetch, now=NOW,
+                                    runtime=runtime, retry_budget=budget).run()
+
+            result = run(first)
+            self.assertEqual(result["phase"]["scanned_posts"], 1)
+            self.assertEqual(result["source_requests"], 2)
+            self.assertEqual(result["block_retry"]["outcome"], "recovered")
+            self.assertNotIn("block_response", result)
+            self.assertEqual(calls, [(first.page_url(1), 0), (first.page_url(1), max(delay, 10))])
+            other = run(second)
+            self.assertEqual(other["status"], "blocked")
+            self.assertEqual(other["source_requests"], 1)
+            self.assertNotIn("block_retry", other)
+
+    def test_repeated_430_shares_one_hour_guard_after_retry(self):
+        from crawler.jobs.run_all_sources import run_all_targets
+        from crawler.jobs.run_fmkorea_sources import iter_local_fmkorea_targets
+
+        client = SqliteClient()
+        targets = iter_local_fmkorea_targets()
+        clock = FakeClock()
+        attempts = []
+        when = datetime.now(timezone.utc).replace(microsecond=0)
+
+        def blocked(url, timeout_seconds):
+            attempts.append(url)
+            raise error.HTTPError(url, 430, "waiting", {"Retry-After": "300"}, None)
+
+        def runner(target, mode, client):
+            runtime = CycleRuntime(min_request_interval_seconds=10, total_seconds=180,
+                                   hot_seconds=180, monotonic=clock.monotonic, sleep=clock.sleep)
+            return FmkoreaCycle(target=target, mode=mode, client=client, fetcher=blocked,
+                                now=when, runtime=runtime).run()
+
+        result = run_all_targets(mode=CYCLE_MODE_HOT, targets=targets, client=client, runner=runner)
+        self.assertEqual(attempts, [targets[0].page_url(1)] * 2)
+        self.assertEqual(clock.value, 300)
+        self.assertEqual(result["results"][0]["block_retry"]["outcome"], "blocked")
+        for target in targets:
+            state = get_source_state(client, target.key)
+            until = datetime.fromisoformat(state.blocked_until)
+            self.assertEqual(until - datetime.fromisoformat(state.last_blocked_at), timedelta(hours=1))
+        when = until - timedelta(seconds=1)
+        waiting = run_all_targets(mode=CYCLE_MODE_HOT, targets=targets, client=client, runner=runner)
+        self.assertTrue(all(row["status"] == "cooldown" for row in waiting["results"]))
+        self.assertEqual(len(attempts), 2)
+
+    def test_inline_retry_does_not_chain_transient_attempts(self):
+        target = target_with_limits("fmkorea-best-munich-search")
+        client = SqliteClient()
+        calls = []
+
+        def fetch(url, timeout):
+            calls.append(url)
+            if len(calls) == 1:
+                raise CrawlBlockedError("waiting", block_response={"http_status": 429})
+            raise CrawlTransientError("unavailable")
+
+        result = run_fmkorea_target(target, CYCLE_MODE_HOT, client=client, fetcher=fetch, now=NOW)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["block_retry"]["outcome"], "failed")
+
+    def test_no_inline_retry_for_verification_unauthorized_or_long_wait(self):
+        target = get_target("fmkorea-best-munich-search")
+        for code, challenge, delay in [(430, True, 300), (403, False, 0), (401, False, 0),
+                                       (430, False, 301), (430, False, 28800)]:
+            client = SqliteClient()
+
+            def blocked(url, timeout_seconds):
+                raise CrawlBlockedError("blocked", block_response={
+                    "http_status": code, "challenge": challenge, "retry_after_seconds": delay,
+                })
+
+            result = run_fmkorea_target(target, CYCLE_MODE_HOT, client=client, fetcher=blocked, now=NOW)
+            self.assertEqual(result["source_requests"], 1)
+            self.assertNotIn("block_retry", result)
+            state = get_source_state(client, target.key)
+            self.assertEqual(datetime.fromisoformat(state.blocked_until) -
+                             datetime.fromisoformat(state.last_blocked_at), timedelta(seconds=max(3600, delay)))
 
     def test_http_block_statuses_stop_once_and_set_cooldown(self) -> None:
         for status in (403, 429, 430):

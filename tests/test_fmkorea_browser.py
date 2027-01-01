@@ -241,6 +241,20 @@ class FmkoreaChromeFetchTests(unittest.TestCase):
                 evidence["retry_after_seconds"] = expected
             self.assertEqual(blocked.exception.block_response, evidence)
 
+    def test_dedicated_wait_page_needs_both_status_and_worker_evidence(self):
+        for status, challenge, expected in [(430, True, True), (430, False, False), (403, True, False)]:
+            session = attached_session(status=status)
+            session._documents.last_action = {"action": "navigate", "fm_wait_page": True}
+            headers = session._documents.read.return_value[1]
+            headers["Retry-After"] = "300"
+            session._documents.read.return_value = status, headers, b"", challenge
+            with self.assertRaises(CrawlBlockedError) as blocked:
+                session(self.URL, 5)
+            evidence = blocked.exception.block_response
+            self.assertEqual(bool(evidence.get("fm_wait_page")), expected)
+            self.assertEqual(evidence["retry_after_seconds"], 300)
+            session._documents.read.assert_called_once()
+
     def test_unusable_documents(self):
         for status in (302, 404):
             with self.assertRaises(CrawlSourceError):
